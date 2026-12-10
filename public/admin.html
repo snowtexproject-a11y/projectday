@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#090b0e">
+<title>Broadcast Control</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Fira+Code:wght@400;500&family=Fira+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/player.css">
+<link rel="stylesheet" href="/assets/admin.css">
+</head>
+<body>
+
+<section id="login" class="login" hidden>
+  <form id="loginForm" class="login-card" autocomplete="on">
+    <div class="brand big"><span class="lamp"></span><b>BROADCAST</b><i>CONTROL</i></div>
+    <label for="pw">Admin password</label>
+    <input id="pw" type="password" autocomplete="current-password" required autofocus>
+    <button class="key primary" type="submit">Sign in</button>
+    <p id="loginErr" class="err" role="alert"></p>
+  </form>
+</section>
+
+<div id="app" hidden>
+  <header class="top">
+    <div class="brand"><span class="lamp"></span><b>BROADCAST</b><i>CONTROL</i></div>
+    <div id="tally" class="tally-pill" data-s="off">OFF AIR</div>
+    <div class="seg" id="modeSeg" role="group" aria-label="Mode">
+      <button type="button" data-mode="auto">Auto</button><button type="button" data-mode="manual">Manual</button>
+    </div>
+    <div class="grow"></div>
+    <div class="stat" title="Connected viewers"><b id="vc" class="mono">0</b><span>viewers</span></div>
+    <div class="stat"><i id="conn" class="dot"></i><span id="connTxt">offline</span></div>
+    <div class="stat mono" id="clock" title="Server clock">--:--:--</div>
+    <button id="btnRehearsal" class="key" type="button">Rehearsal</button>
+    <button id="btnPreflight" class="key" type="button">Preflight</button>
+    <button id="btnLive" class="key live" type="button">Go Live</button>
+    <button id="btnOut" class="key ghost" type="button" title="Sign out">Sign out</button>
+  </header>
+
+  <div id="rehBar" class="bar reh" hidden>
+    <b>REHEARSAL</b><span>Viewers see nothing. Auto mode runs on a simulated clock.</span>
+    <label>Start at <input id="simAt" type="datetime-local" step="1"></label>
+    <label>Speed <select id="simSpeed"><option value="1">1×</option><option value="5">5×</option><option value="10">10×</option><option value="30">30×</option><option value="60">60×</option></select></label>
+    <button id="simApply" class="key sm" type="button">Apply</button>
+    <span class="mono" id="simNow"></span>
+  </div>
+  <div id="ovrBar" class="bar ovr" hidden>
+    <b>SCHEDULE OVERRIDDEN</b><span>A manual action paused the auto schedule.</span>
+    <button id="ovrStay" class="key sm" type="button">Stay manual</button>
+    <button id="ovrResume" class="key sm primary" type="button">Hand back to Auto</button>
+  </div>
+
+  <nav class="tabs" id="tabs" aria-label="Panels">
+    <button data-tab="list" class="on" type="button">Playlist</button>
+    <button data-tab="prog" type="button">Program</button>
+    <button data-tab="side" type="button">Log</button>
+  </nav>
+
+  <main class="grid" id="grid" data-tab="list">
+    <section class="col" id="colList" aria-label="Playlist">
+      <div class="phead"><h2>Playlist</h2><span class="mono muted" id="plCount"></span><div class="grow"></div>
+        <button id="btnImport" class="key sm" type="button">Import .xlsx</button>
+        <button id="btnAdd" class="key sm primary" type="button">+ Add item</button>
+        <input id="fileXlsx" type="file" accept=".xlsx,.xls,.csv" hidden>
+      </div>
+      <ol id="plist" class="plist"></ol>
+    </section>
+
+    <section class="col" id="colProg" aria-label="Program">
+      <div class="phead"><h2>Program</h2><span class="pgm-tag">PGM</span><div class="grow"></div>
+        <label class="chk"><input type="checkbox" id="monitor"> Monitor audio</label>
+      </div>
+      <div class="pvwrap"><div class="pv" id="pv" aria-label="Live preview"></div></div>
+      <div class="transport" id="transport">
+        <button class="key" data-t="prev" type="button">Prev item</button>
+        <button class="key" data-t="pause" type="button" id="tPause">Pause</button>
+        <button class="key" data-t="next" type="button">Next item</button>
+        <span class="sep"></span>
+        <button class="key" data-t="show" type="button">Show</button>
+        <button class="key" data-t="black" type="button">Black</button>
+        <button class="key" data-t="waiting" type="button">Waiting</button>
+        <button class="key danger" data-t="blank" type="button">Emergency blank</button>
+      </div>
+      <div class="phead sub"><h3 id="deckTitle">Controls</h3></div>
+      <div id="deck"></div>
+      <div class="phead sub"><h3>Music</h3></div>
+      <div id="music"></div>
+      <div class="phead sub"><h3>Next up</h3></div>
+      <div id="nextUp" class="nextup"></div>
+    </section>
+
+    <section class="col" id="colSide" aria-label="Status and log">
+      <div class="phead"><h2>Uploads</h2></div>
+      <ul id="uploads" class="uploads"><li class="muted empty">No uploads yet.</li></ul>
+      <div class="phead"><h2>Problems</h2><div class="grow"></div></div>
+      <ul id="flags" class="flags"><li class="muted empty">No viewer problems reported.</li></ul>
+      <div class="phead"><h2>Action log</h2></div>
+      <ol id="log" class="log"></ol>
+      <details class="keys">
+        <summary>Keyboard shortcuts</summary>
+        <dl>
+          <dt><kbd>←</kbd><kbd>→</kbd></dt><dd>Page back/forward, or seek ∓5 s on video</dd>
+          <dt><kbd>PgUp</kbd><kbd>PgDn</kbd></dt><dd>Previous / next item</dd>
+          <dt><kbd>Space</kbd></dt><dd>Play/pause video (else pause broadcast)</dd>
+          <dt><kbd>+</kbd><kbd>−</kbd><kbd>0</kbd></dt><dd>Zoom in / out / reset</dd>
+          <dt><kbd>F</kbd></dt><dd>Fit / fill</dd>
+          <dt><kbd>S</kbd><kbd>B</kbd><kbd>W</kbd></dt><dd>Show / black / waiting</dd>
+          <dt><kbd>E</kbd></dt><dd>Emergency blank</dd>
+          <dt><kbd>M</kbd></dt><dd>Mute music</dd>
+        </dl>
+        <div class="field" style="margin-top:10px"><label for="accessCode">Viewer access code (optional)</label>
+          <div class="row"><input id="accessCode" type="text" maxlength="40" placeholder="none"><button id="saveCode" class="key sm" type="button">Save</button></div></div>
+      </details>
+    </section>
+  </main>
+</div>
+
+<dialog id="dlgItem" class="dlg"></dialog>
+<dialog id="dlgPre" class="dlg"></dialog>
+<div id="toasts" aria-live="polite"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="/assets/player.js"></script>
+<script src="/assets/admin.js"></script>
+<script src="/assets/admin-edit.js"></script>
+</body>
+</html>

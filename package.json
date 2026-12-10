@@ -1,0 +1,10 @@
+{
+  "name": "live-broadcast",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev -c worker/wrangler.toml",
+    "deploy": "wrangler deploy -c worker/wrangler.toml"
+  },
+  "devDependencies": { "wrangler": "^4" }
+}
