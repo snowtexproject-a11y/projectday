@@ -72,29 +72,116 @@
     return pages;
   }
 
-  async function convertPptx(file, h2) {
-    const P = window.pptxPreview, H = window.html2canvas;
-    if (!P || !H) throw new Error('PowerPoint engine did not load. Check your connection.');
+  /* ---- any document -> page images, all in the browser ---- */
+  // Cut a very tall canvas into page-shaped parts, preferring blank rows so lines are not sliced.
+  function splitTall(c) {
+    const ph = Math.round(c.width * 1.4142);
+    if (c.height <= ph * 1.08) return [c];
+    const g = c.getContext('2d', { willReadFrequently: true }), parts = [];
+    const blank = (y) => { const d = g.getImageData(0, y, c.width, 1).data; for (let i = 0; i < d.length; i += 16) if (d[i] < 245 || d[i + 1] < 245 || d[i + 2] < 245) return false; return true; };
+    let y0 = 0;
+    while (y0 < c.height) {
+      let y1 = Math.min(c.height, y0 + ph);
+      if (y1 < c.height) { for (let y = y1; y > y1 - ph * 0.2 && y > y0 + 40; y--) if (blank(y)) { y1 = y; break; } }
+      const part = document.createElement('canvas'); part.width = c.width; part.height = y1 - y0;
+      const pg = part.getContext('2d'); pg.fillStyle = '#fff'; pg.fillRect(0, 0, part.width, part.height); pg.drawImage(c, 0, y0, c.width, y1 - y0, 0, 0, c.width, y1 - y0);
+      parts.push(part); y0 = y1;
+    }
+    c.width = c.height = 0; return parts;
+  }
+  async function rasterize(els, h2, label, tall) {
+    if (!window.html2canvas) throw new Error('Render engine did not load. Check your connection.');
+    if (!els.length) throw new Error('Nothing to show in this file.');
+    if (els.length > 300) throw new Error('Over 300 pages. Split the file.');
+    const pages = [];
+    for (let i = 0; i < els.length; i++) {
+      const c = await window.html2canvas(els[i], { scale: 2, backgroundColor: '#ffffff', useCORS: true, logging: false });
+      for (const part of (tall ? splitTall(c) : [c])) {
+        if (pages.length >= 300) throw new Error('Over 300 pages. Split the file.');
+        const blob = await toBlob(part, 0.85);
+        const up = await putRetry(blob, 'page.' + extOf(blob), (p) => h2.set(((i + p) / els.length) * 100, `${label} ${i + 1}/${els.length}`));
+        pages.push({ u: up.url, w: part.width, h: part.height }); part.width = part.height = 0;
+      }
+    }
+    return pages;
+  }
+  async function withHost(fn, width = 1280) {
     const host = document.createElement('div');
-    host.style.cssText = 'position:fixed;left:-99999px;top:0;width:1280px;pointer-events:none';
+    host.style.cssText = `position:fixed;left:-99999px;top:0;width:${width}px;pointer-events:none;background:#fff`;
     document.body.appendChild(host);
-    try {
+    try { return await fn(host); } finally { host.remove(); }
+  }
+  async function convertPptx(file, h2) {
+    if (!window.pptxPreview) throw new Error('PowerPoint engine did not load. Check your connection.');
+    return withHost(async (host) => {
       h2.set(2, 'Reading slides');
-      const pv = P.init(host, { width: 1280, height: 720, mode: 'list' });
+      const pv = window.pptxPreview.init(host, { width: 1280, height: 720, mode: 'list' });
       await pv.preview(await file.arrayBuffer());
       if (document.fonts && document.fonts.ready) await document.fonts.ready;
-      const els = [...host.querySelectorAll('.pptx-preview-slide-wrapper')];
-      if (!els.length) throw new Error('No slides found in this file.');
-      if (els.length > 300) throw new Error('Over 300 slides. Split the file.');
-      const pages = [];
-      for (let i = 0; i < els.length; i++) {
-        const c = await H(els[i], { scale: 2, backgroundColor: '#ffffff', useCORS: true, logging: false });
-        const blob = await toBlob(c, 0.85);
-        const up = await putRetry(blob, 'page.' + extOf(blob), (p) => h2.set(((i + p) / els.length) * 100, `Slide ${i + 1}/${els.length}`));
-        pages.push({ u: up.url, w: c.width, h: c.height }); c.width = c.height = 0;
+      return rasterize([...host.querySelectorAll('.pptx-preview-slide-wrapper')], h2, 'Slide');
+    });
+  }
+  async function convertDocx(file, h2) {
+    if (!window.docx || !window.JSZip) throw new Error('Word engine did not load. Check your connection.');
+    return withHost(async (host) => {
+      h2.set(2, 'Reading document');
+      await window.docx.renderAsync(await file.arrayBuffer(), host, null, { className: 'docx', inWrapper: true, breakPages: true, ignoreLastRenderedPageBreak: false });
+      host.style.width = 'auto';
+      const wrap = host.querySelector('.docx-wrapper'); if (wrap) wrap.style.background = '#fff';
+      await new Promise((r) => setTimeout(r, 300));
+      return rasterize([...host.querySelectorAll('section.docx')], h2, 'Page', true);
+    }, 1000);
+  }
+  async function convertSheet(file, h2) {
+    if (!window.XLSX) throw new Error('Excel engine did not load. Check your connection.');
+    const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
+    return withHost(async (host) => {
+      const ROWS = 22, pagesEls = [];
+      host.style.font = '15px/1.35 Arial, Helvetica, sans-serif'; host.style.color = '#111';
+      for (const name of wb.SheetNames) {
+        const tmp = document.createElement('div'); tmp.innerHTML = XLSX.utils.sheet_to_html(wb.Sheets[name]);
+        const tbl = tmp.querySelector('table'); if (!tbl) continue;
+        const rows = [...tbl.querySelectorAll('tr')]; if (!rows.length) continue;
+        const cols = Math.max(...rows.map((r) => r.children.length));
+        const fs = cols > 18 ? 10 : cols > 12 ? 12 : cols > 8 ? 14 : 16;
+        for (let i = 0; i < rows.length; i += ROWS) {
+          const pg = document.createElement('div');
+          pg.style.cssText = 'width:1280px;min-height:720px;box-sizing:border-box;padding:28px 32px;background:#fff';
+          pg.innerHTML = `<div style="font:700 22px Arial;margin:0 0 12px;color:#0b2a6f">${esc(name)}</div>`;
+          const t = document.createElement('table');
+          t.style.cssText = `border-collapse:collapse;width:100%;font-size:${fs}px`;
+          const slice = rows.slice(i, i + ROWS); if (i > 0) slice.unshift(rows[0]);
+          slice.forEach((r) => t.appendChild(r.cloneNode(true)));
+          t.querySelectorAll('td,th').forEach((c) => { c.style.border = '1px solid #c9ced6'; c.style.padding = '5px 8px'; c.style.verticalAlign = 'middle'; });
+          if (i === 0) t.querySelectorAll('tr:first-child td').forEach((c) => { c.style.background = '#e8eefb'; c.style.fontWeight = '700'; });
+          pg.appendChild(t); host.appendChild(pg); pagesEls.push(pg);
+        }
       }
-      return pages;
-    } finally { host.remove(); }
+      return rasterize(pagesEls, h2, 'Sheet page');
+    });
+  }
+  async function convertText(file, h2) {
+    const lines = (await file.text()).replace(/\t/g, '    ').split(/\r?\n/), PER = 26, els = [];
+    return withHost(async (host) => {
+      for (let i = 0; i < Math.max(1, lines.length); i += PER) {
+        const pg = document.createElement('div');
+        pg.style.cssText = 'width:1280px;min-height:720px;box-sizing:border-box;padding:40px 56px;background:#fff;color:#111;font:26px/1.4 Arial,Helvetica,sans-serif;white-space:pre-wrap;word-break:break-word';
+        pg.textContent = lines.slice(i, i + PER).join('\n'); host.appendChild(pg); els.push(pg);
+      }
+      return rasterize(els, h2, 'Page');
+    });
+  }
+  const FILE_KINDS = [[/\.pdf$/i, 'pdf'], [/\.pptx$/i, 'pptx'], [/\.docx$/i, 'docx'], [/\.(xlsx|xlsm|xls|csv|ods|tsv)$/i, 'sheet'], [/\.(txt|md|log)$/i, 'text']];
+  const kindOf = (f) => (FILE_KINDS.find(([re]) => re.test(f.name)) || [])[1] || (/pdf$/i.test(f.type) ? 'pdf' : '');
+  const ACCEPT = '.pdf,.pptx,.docx,.xlsx,.xlsm,.xls,.csv,.tsv,.ods,.txt,.md,.log';
+  async function convertAny(file, h2) {
+    const k = kindOf(file);
+    if (k === 'pdf') return convertPdf(file, h2);
+    if (k === 'pptx') return convertPptx(file, h2);
+    if (k === 'docx') return convertDocx(file, h2);
+    if (k === 'sheet') return convertSheet(file, h2);
+    if (k === 'text') return convertText(file, h2);
+    throw new Error('Unsupported file. Use PDF, PPTX, DOCX, XLSX, CSV or TXT. Old .ppt and .doc: save as the new format or PDF.');
   }
 
   const once = (el, ev) => new Promise((res, rej) => { el.addEventListener(ev, res, { once: true }); el.addEventListener('error', () => rej(new Error('Could not read the media file')), { once: true }); });
@@ -142,8 +229,8 @@
   };
 
   /* ---------------- item editor ---------------- */
-  const TYPES = ['ppt', 'pdf', 'doc', 'image', 'video', 'website'];
-  const PAGED = ['ppt', 'pdf', 'doc', 'image'];
+  const TYPES = ['ppt', 'pdf', 'doc', 'excel', 'image', 'video', 'website'];
+  const PAGED = ['ppt', 'pdf', 'doc', 'excel', 'image'];
   const isYT = (u) => !!LBytId(u);
 
   LB.openEditor = (id) => {
@@ -190,16 +277,15 @@
     function renderSrc() {
       $$('#f-types button', dlg).forEach((b) => b.classList.toggle('on', b.dataset.t === d.type));
       const t = d.type;
-      if (['ppt', 'pdf', 'doc'].includes(t)) {
-        src.innerHTML = `<div class="field"><label for="f-file">${t === 'ppt' ? 'PowerPoint (.pptx) or PDF file' : 'PDF file'}</label><input id="f-file" type="file" accept="${t === 'ppt' ? '.pptx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation' : 'application/pdf,.pdf'}">
-          <p class="hint">${t === 'ppt' ? 'Upload .pptx directly (basic layouts, text, shapes and images render; check the preview). For exact results, use Save as PDF.' : t === 'doc' ? 'Export the document to PDF first. Page-exact control.' : 'Each page is rendered to an image in your browser.'}</p></div>${summary()}
+      if (['ppt', 'pdf', 'doc', 'excel'].includes(t)) {
+        src.innerHTML = `<div class="field"><label for="f-file">Document file</label><input id="f-file" type="file" accept="${ACCEPT}">
+          <p class="hint">PDF, PowerPoint (.pptx), Word (.docx), Excel (.xlsx, .csv) and text files. Each page is rendered to an image in your browser. PDF gives the most exact result.</p></div>${summary()}
           <div class="grid2"><div class="field"><label for="f-auto">Auto-advance (seconds, 0 = off)</label><input id="f-auto" type="number" min="0" max="3600" value="${d.autoSec}"></div>
           <label class="chk" style="align-self:end"><input type="checkbox" id="f-loop" ${d.loop ? 'checked' : ''}> Loop</label></div>`;
         $('#f-file', src).onchange = (e) => {
           const f = e.target.files[0]; if (!f) return;
-          const isPptx = t === 'ppt' && /\.pptx$/i.test(f.name);
-          if (!isPptx && !/pdf$/i.test(f.type) && !/\.pdf$/i.test(f.name)) return toast(t === 'ppt' ? 'Choose a .pptx or PDF file. Old .ppt files: save as .pptx or PDF first.' : 'Export to PDF first.', 'bad');
-          track(f.name, async (hd) => { d.pages = await (isPptx ? convertPptx(f, hd) : convertPdf(f, hd)); if (!q('#f-name').value) q('#f-name').value = f.name.replace(/\.(pdf|pptx)$/i, ''); }).then(renderSrc);
+          if (!kindOf(f)) return toast('Unsupported file. Use PDF, PPTX, DOCX, XLSX, CSV or TXT.', 'bad');
+          track(f.name, async (hd) => { d.pages = await convertAny(f, hd); if (!q('#f-name').value) q('#f-name').value = f.name.replace(/\.\w+$/, ''); }).then(renderSrc);
         };
       } else if (t === 'image') {
         src.innerHTML = `<div class="field"><label for="f-file">Image files (one or more)</label><input id="f-file" type="file" accept="image/*" multiple>
@@ -344,7 +430,7 @@
     if (m) { let hh = +m[1]; if (m[4]) hh = (hh % 12) + (/pm/i.test(m[4]) ? 12 : 0); const d = new Date(); d.setHours(hh, +m[2], +(m[3] || 0), 0); return d.getTime(); }
     const d = new Date(s); return isNaN(d) ? null : d.getTime();
   }
-  const TMAP = { ppt: 'ppt', pptx: 'ppt', powerpoint: 'ppt', slides: 'ppt', pdf: 'pdf', doc: 'doc', docx: 'doc', word: 'doc', document: 'doc', image: 'image', img: 'image', photo: 'image', picture: 'image', video: 'video', website: 'website', web: 'website', link: 'website', url: 'website', site: 'website', page: 'website' };
+  const TMAP = { excel: 'excel', xlsx: 'excel', xls: 'excel', csv: 'excel', sheet: 'excel', spreadsheet: 'excel', ppt: 'ppt', pptx: 'ppt', powerpoint: 'ppt', slides: 'ppt', pdf: 'pdf', doc: 'doc', docx: 'doc', word: 'doc', document: 'doc', image: 'image', img: 'image', photo: 'image', picture: 'image', video: 'video', website: 'website', web: 'website', link: 'website', url: 'website', site: 'website', page: 'website' };
 
   LB.importXlsx = async (file) => {
     if (!window.XLSX) return toast('Spreadsheet engine did not load.', 'bad');
@@ -358,7 +444,7 @@
         const nm = String(r.name || '').trim(); if (!nm) continue;
         const link = String(r.link || '').trim(), mlink = String(r.backgroundmusiclink || r.music || '').trim();
         let type = TMAP[String(r.type || '').toLowerCase().trim()];
-        if (!type) type = /\.pdf/i.test(link) ? 'pdf' : /\.(pptx?)/i.test(link) ? 'ppt' : /\.(mp4|mov|webm)/i.test(link) ? 'video' : /\.(png|jpe?g|webp|gif)/i.test(link) ? 'image' : 'website';
+        if (!type) type = /\.pdf/i.test(link) ? 'pdf' : /\.(pptx?)/i.test(link) ? 'ppt' : /\.(xlsx?|csv)/i.test(link) ? 'excel' : /\.docx?/i.test(link) ? 'doc' : /\.(mp4|mov|webm)/i.test(link) ? 'video' : /\.(png|jpe?g|webp|gif)/i.test(link) ? 'image' : 'website';
         const it = { id: LB.uid(), type, name: nm.slice(0, 120), pages: [], url: type === 'website' && /^https?:\/\//i.test(link) ? link : '', mode: 'iframe', dur: 0, start: parseTime(r.starttime), end: parseTime(r.endtime), transition: 'cut', autoSec: 0, loop: false, reloadSec: 0, music: { mode: 'continue', kind: '', url: '', name: '', gain: 1 }, note: '' };
         if (type !== 'website' && link) it.note = 'Source: ' + link;
         if (mlink) { if (isYT(mlink)) it.music = { mode: 'start', kind: 'youtube', url: mlink, name: 'YouTube ' + LBytId(mlink), gain: 1 }; else it.note = (it.note ? it.note + ' | ' : '') + 'Music: ' + mlink; }

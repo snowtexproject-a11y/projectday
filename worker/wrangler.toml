@@ -1,4 +1,4 @@
-name = "projectday"
+name = "live-broadcast"
 main = "src/index.js"
 compatibility_date = "2026-06-01"
 

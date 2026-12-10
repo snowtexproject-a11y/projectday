@@ -4,7 +4,7 @@
   'use strict';
   const el = (t, c) => { const e = document.createElement(t); if (c) e.className = c; return e; };
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-  const PAGED = ['ppt', 'pdf', 'doc', 'image'];
+  const PAGED = ['ppt', 'pdf', 'doc', 'excel', 'image'];
   const ytId = (u) => { const m = /(?:youtu\.be\/|v=|embed\/|shorts\/)([\w-]{11})/.exec(u || ''); return m ? m[1] : null; };
 
   const BRAND = '<div class="lb-co"><span>SNOWTEX</span><i></i><span>SaRa</span></div>'

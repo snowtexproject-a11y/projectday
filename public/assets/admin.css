@@ -3,7 +3,7 @@
   --bg: #090b0e; --p1: #0f1318; --p2: #151a21; --p3: #1b222b; --line: #252d37; --line2: #36414f;
   --tx: #e8ecf1; --mut: #8b96a3; --amb: #ffb020; --red: #ff3b30; --grn: #2fd27a; --blu: #5aa9ff;
   --disp: 'Barlow Condensed', 'Arial Narrow', sans-serif; --sans: 'Fira Sans', system-ui, sans-serif; --mono: 'Fira Code', ui-monospace, monospace;
-  --t-ppt: #ff8a3d; --t-pdf: #ff5d6c; --t-doc: #5aa9ff; --t-image: #35d0a0; --t-video: #b48cff; --t-website: #4dd4e6;
+  --t-ppt: #ff8a3d; --t-pdf: #ff5d6c; --t-doc: #5aa9ff; --t-excel: #3fb950; --t-image: #35d0a0; --t-video: #b48cff; --t-website: #4dd4e6;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -117,7 +117,7 @@ body.onair .pv { border-color: var(--red); box-shadow: 0 0 0 1px var(--red), 0 0
 .pname { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .psub { display: flex; align-items: center; gap: 8px; font: 400 12px var(--mono); color: var(--mut); margin-top: 2px; }
 .chip { font: 700 11px var(--disp); letter-spacing: .14em; text-transform: uppercase; padding: 1px 6px; border-radius: 3px; color: #0a0d10; background: var(--c, #888); }
-.chip[data-t="ppt"] { --c: var(--t-ppt); } .chip[data-t="pdf"] { --c: var(--t-pdf); } .chip[data-t="doc"] { --c: var(--t-doc); }
+.chip[data-t="ppt"] { --c: var(--t-ppt); } .chip[data-t="pdf"] { --c: var(--t-pdf); } .chip[data-t="doc"] { --c: var(--t-doc); } .chip[data-t="excel"] { --c: var(--t-excel); }
 .chip[data-t="image"] { --c: var(--t-image); } .chip[data-t="video"] { --c: var(--t-video); } .chip[data-t="website"] { --c: var(--t-website); }
 .st { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid #5b6672; }
 .st.ok { background: var(--grn); border-color: var(--grn); } .st.bad { border-color: var(--red); background: transparent; } .st.warn { background: var(--amb); border-color: var(--amb); }
@@ -165,7 +165,7 @@ body.onair .pv { border-color: var(--red); box-shadow: 0 0 0 1px var(--red), 0 0
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .types { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
 .types button { min-height: 40px; border-radius: 6px; border: 1px solid var(--line2); background: var(--p2); cursor: pointer; font: 700 14px var(--disp); letter-spacing: .12em; text-transform: uppercase; border-left: 3px solid var(--c); }
-.types button[data-t="ppt"] { --c: var(--t-ppt); } .types button[data-t="pdf"] { --c: var(--t-pdf); } .types button[data-t="doc"] { --c: var(--t-doc); }
+.types button[data-t="ppt"] { --c: var(--t-ppt); } .types button[data-t="pdf"] { --c: var(--t-pdf); } .types button[data-t="doc"] { --c: var(--t-doc); } .types button[data-t="excel"] { --c: var(--t-excel); }
 .types button[data-t="image"] { --c: var(--t-image); } .types button[data-t="video"] { --c: var(--t-video); } .types button[data-t="website"] { --c: var(--t-website); }
 .types button.on { background: var(--c); color: #0a0d10; }
 .src { padding: 12px; border: 1px dashed var(--line2); border-radius: 8px; background: #0b0e12; display: grid; gap: 10px; }

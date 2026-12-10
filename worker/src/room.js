@@ -3,8 +3,8 @@
 // Uses the WebSocket Hibernation API so an idle room costs nothing.
 
 const MAX_ITEMS = 300, MAX_LOG = 300, MAX_PAGES = 300;
-const TYPES = ['ppt', 'pdf', 'doc', 'image', 'video', 'website'];
-const PAGED = ['ppt', 'pdf', 'doc', 'image'];
+const TYPES = ['ppt', 'pdf', 'doc', 'excel', 'image', 'video', 'website'];
+const PAGED = ['ppt', 'pdf', 'doc', 'excel', 'image'];
 const HB = 5000;
 
 const J = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
