@@ -5,7 +5,7 @@ export { Room, Media };
 const te = new TextEncoder(), td = new TextDecoder();
 const TOKEN_TTL = 12 * 3600 * 1000;
 const MAX_UPLOAD = 95 * 1024 * 1024; // Workers request-body limit is 100 MB on the free plan
-const OK_TYPES = /^(image\/(webp|jpeg|png|gif|svg\+xml|avif)|video\/(mp4|webm|quicktime)|audio\/[\w.+-]+)$/;
+const OK_TYPES = /^(image\/(webp|jpeg|png|gif|svg\+xml|avif)|video\/(mp4|webm|quicktime)|audio\/[\w.+-]+|application\/vnd\.openxmlformats-officedocument\.presentationml\.(presentation|slideshow))$/;
 
 const json = (o, status = 200, h = {}) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...h } });
 const b64u = (buf) => { let s = ''; for (const b of new Uint8Array(buf)) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
