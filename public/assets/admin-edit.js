@@ -72,6 +72,31 @@
     return pages;
   }
 
+  async function convertPptx(file, h2) {
+    const P = window.pptxPreview, H = window.html2canvas;
+    if (!P || !H) throw new Error('PowerPoint engine did not load. Check your connection.');
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:-99999px;top:0;width:1280px;pointer-events:none';
+    document.body.appendChild(host);
+    try {
+      h2.set(2, 'Reading slides');
+      const pv = P.init(host, { width: 1280, height: 720, mode: 'list' });
+      await pv.preview(await file.arrayBuffer());
+      if (document.fonts && document.fonts.ready) await document.fonts.ready;
+      const els = [...host.querySelectorAll('.pptx-preview-slide-wrapper')];
+      if (!els.length) throw new Error('No slides found in this file.');
+      if (els.length > 300) throw new Error('Over 300 slides. Split the file.');
+      const pages = [];
+      for (let i = 0; i < els.length; i++) {
+        const c = await H(els[i], { scale: 2, backgroundColor: '#ffffff', useCORS: true, logging: false });
+        const blob = await toBlob(c, 0.85);
+        const up = await putRetry(blob, 'page.' + extOf(blob), (p) => h2.set(((i + p) / els.length) * 100, `Slide ${i + 1}/${els.length}`));
+        pages.push({ u: up.url, w: c.width, h: c.height }); c.width = c.height = 0;
+      }
+      return pages;
+    } finally { host.remove(); }
+  }
+
   const once = (el, ev) => new Promise((res, rej) => { el.addEventListener(ev, res, { once: true }); el.addEventListener('error', () => rej(new Error('Could not read the media file')), { once: true }); });
   async function videoMeta(file) {
     const v = document.createElement('video'); v.preload = 'metadata'; v.src = URL.createObjectURL(file);
@@ -166,14 +191,15 @@
       $$('#f-types button', dlg).forEach((b) => b.classList.toggle('on', b.dataset.t === d.type));
       const t = d.type;
       if (['ppt', 'pdf', 'doc'].includes(t)) {
-        src.innerHTML = `<div class="field"><label for="f-file">PDF file</label><input id="f-file" type="file" accept="application/pdf,.pdf">
-          <p class="hint">${t === 'ppt' ? 'PowerPoint: Save as PDF. Google Slides: File, Download, PDF.' : t === 'doc' ? 'Export the document to PDF first. Page-exact control.' : 'Each page is rendered to an image in your browser.'}</p></div>${summary()}
+        src.innerHTML = `<div class="field"><label for="f-file">${t === 'ppt' ? 'PowerPoint (.pptx) or PDF file' : 'PDF file'}</label><input id="f-file" type="file" accept="${t === 'ppt' ? '.pptx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation' : 'application/pdf,.pdf'}">
+          <p class="hint">${t === 'ppt' ? 'Upload .pptx directly (basic layouts, text, shapes and images render; check the preview). For exact results, use Save as PDF.' : t === 'doc' ? 'Export the document to PDF first. Page-exact control.' : 'Each page is rendered to an image in your browser.'}</p></div>${summary()}
           <div class="grid2"><div class="field"><label for="f-auto">Auto-advance (seconds, 0 = off)</label><input id="f-auto" type="number" min="0" max="3600" value="${d.autoSec}"></div>
           <label class="chk" style="align-self:end"><input type="checkbox" id="f-loop" ${d.loop ? 'checked' : ''}> Loop</label></div>`;
         $('#f-file', src).onchange = (e) => {
           const f = e.target.files[0]; if (!f) return;
-          if (!/pdf$/i.test(f.type) && !/\.pdf$/i.test(f.name)) return toast('Export to PDF first (PowerPoint: Save as PDF).', 'bad');
-          track(f.name, async (hd) => { d.pages = await convertPdf(f, hd); if (!q('#f-name').value) q('#f-name').value = f.name.replace(/\.pdf$/i, ''); }).then(renderSrc);
+          const isPptx = t === 'ppt' && /\.pptx$/i.test(f.name);
+          if (!isPptx && !/pdf$/i.test(f.type) && !/\.pdf$/i.test(f.name)) return toast(t === 'ppt' ? 'Choose a .pptx or PDF file. Old .ppt files: save as .pptx or PDF first.' : 'Export to PDF first.', 'bad');
+          track(f.name, async (hd) => { d.pages = await (isPptx ? convertPptx(f, hd) : convertPdf(f, hd)); if (!q('#f-name').value) q('#f-name').value = f.name.replace(/\.(pdf|pptx)$/i, ''); }).then(renderSrc);
         };
       } else if (t === 'image') {
         src.innerHTML = `<div class="field"><label for="f-file">Image files (one or more)</label><input id="f-file" type="file" accept="image/*" multiple>
