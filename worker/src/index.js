@@ -1,5 +1,6 @@
 import { Room } from './room.js';
-export { Room };
+import { Media } from './media.js';
+export { Room, Media };
 
 const te = new TextEncoder(), td = new TextDecoder();
 const TOKEN_TTL = 12 * 3600 * 1000;
@@ -55,25 +56,8 @@ async function embedCheck(raw, origin) {
   } catch (e) { return { ok: false, reason: 'Could not reach the site' }; }
 }
 
-async function serveMedia(req, env, key) {
-  if (!/^[\w.-]{8,80}$/.test(key)) return new Response('Not found', { status: 404 });
-  const head = req.method === 'HEAD';
-  const obj = head ? await env.MEDIA.head(key) : await env.MEDIA.get(key, { range: req.headers, onlyIf: req.headers });
-  if (!obj) return new Response('Not found', { status: 404 });
-  const h = new Headers();
-  obj.writeHttpMetadata(h);
-  h.set('etag', obj.httpEtag); h.set('accept-ranges', 'bytes');
-  h.set('cache-control', 'public, max-age=31536000, immutable');
-  h.set('x-content-type-options', 'nosniff');
-  if (head) { h.set('content-length', String(obj.size)); return new Response(null, { headers: h }); }
-  if (!obj.body) return new Response(null, { status: 304, headers: h });
-  let status = 200;
-  if (obj.range && req.headers.get('range')) {
-    const { offset = 0, length = obj.size - offset } = obj.range;
-    h.set('content-range', `bytes ${offset}-${offset + length - 1}/${obj.size}`); h.set('content-length', String(length)); status = 206;
-  } else h.set('content-length', String(obj.size));
-  return new Response(obj.body, { status, headers: h });
-}
+const isKey = (key) => /^[\w.-]{8,80}$/.test(key);
+const media = (env, key) => env.MEDIA.get(env.MEDIA.idFromName(key));
 
 export default {
   async fetch(req, env) {
@@ -87,7 +71,11 @@ export default {
       return room(env).fetch(r);
     }
 
-    if (p.startsWith('/media/')) return serveMedia(req, env, decodeURIComponent(p.slice(7)));
+    if (p.startsWith('/media/')) {
+      const key = p.slice(7);
+      if (!isKey(key) || !['GET', 'HEAD'].includes(req.method)) return new Response('Not found', { status: 404 });
+      return media(env, key).fetch(req);
+    }
 
     if (p === '/api/info') {
       const q = new URLSearchParams({ code: url.searchParams.get('code') || '', ip: req.headers.get('cf-connecting-ip') || 'x' });
@@ -117,14 +105,15 @@ export default {
         if (len > MAX_UPLOAD) return json({ error: 'File over 95 MB. Compress it (about 720p) and retry.' }, 413);
         const ext = (/\.([a-z0-9]{2,5})$/i.exec(url.searchParams.get('name') || '') || [, type.split('/')[1].replace(/[^a-z0-9]/g, '').slice(0, 5)])[1].toLowerCase();
         const key = crypto.randomUUID().replace(/-/g, '') + '.' + ext;
-        await env.MEDIA.put(key, req.body, { httpMetadata: { contentType: type } });
+        const r = await media(env, key).fetch('https://media/', { method: 'PUT', body: req.body, headers: { 'content-type': type, 'x-size': String(len) } });
+        if (!r.ok) return json(await r.json(), r.status);
         return json({ url: '/media/' + key, size: len });
       }
 
       if (p.startsWith('/api/media/') && req.method === 'DELETE') {
         const key = decodeURIComponent(p.slice(11));
-        if (!/^[\w.-]{8,80}$/.test(key)) return json({ error: 'Bad key' }, 400);
-        await env.MEDIA.delete(key); return json({ ok: true });
+        if (!isKey(key)) return json({ error: 'Bad key' }, 400);
+        await media(env, key).fetch('https://media/', { method: 'DELETE' }); return json({ ok: true });
       }
 
       if (p === '/api/embed-check') return json(await embedCheck(url.searchParams.get('url') || '', url.origin));
