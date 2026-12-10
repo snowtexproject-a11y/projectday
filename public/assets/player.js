@@ -5,7 +5,7 @@
   const el = (t, c) => { const e = document.createElement(t); if (c) e.className = c; return e; };
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const PAGED = ['ppt', 'pdf', 'doc', 'excel', 'image'];
-  const ytId = (u) => { const m = /(?:youtu\.be\/|v=|embed\/|shorts\/)([\w-]{11})/.exec(u || ''); return m ? m[1] : null; };
+  const ytId = (u) => { const m = /(?:youtu\.be\/|v=|embed\/|shorts\/|live\/)([\w-]{11})/.exec(u || ''); return m ? m[1] : null; };
 
   const BRAND = '<div class="lb-co"><span>SNOWTEX</span><i></i><span>SaRa</span></div>'
     + '<div class="lb-head"><p>ONE DIRECTION \u00b7 ONE TEAM \u00b7 ONE FLOW</p><h1>ONE FLOW<em>2027\u201331</em></h1></div>';
@@ -33,8 +33,8 @@
       if (m.kind === 'youtube') {
         const id = ytId(m.url); if (!id) return;
         const f = document.createElement('iframe');
-        f.allow = 'autoplay'; f.setAttribute('aria-hidden', 'true'); f.tabIndex = -1;
-        f.style.cssText = 'position:absolute;width:2px;height:2px;left:-99px;top:0;border:0;opacity:0;pointer-events:none';
+        f.allow = 'autoplay; encrypted-media'; f.referrerPolicy = 'strict-origin-when-cross-origin'; f.setAttribute('aria-hidden', 'true'); f.tabIndex = -1;
+        f.style.cssText = 'position:absolute;width:200px;height:200px;left:-400px;top:0;border:0;opacity:0.01;pointer-events:none';
         f.src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&controls=0&loop=1&playlist=${id}&enablejsapi=1&start=${Math.floor(this.pos(m))}&origin=${encodeURIComponent(location.origin)}`;
         const y = { f, ready: false, last: '' }; this.yt = y;
         f.onload = () => setTimeout(() => { y.ready = true; }, 900);
@@ -188,7 +188,12 @@
       if (!item.url) throw new Error('no URL');
       const root = el('div', 'lb-layer'), box = el('div', 'lb-box lb-full'); root.append(box);
       const f = document.createElement('iframe'); f.className = 'lb-frame'; f.tabIndex = -1;
-      f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups'); f.referrerPolicy = 'no-referrer'; f.src = item.url;
+      const yt = !!ytId(item.url) && /^https?:\/\/([\w-]+\.)?(youtube\.com|youtu\.be|youtube-nocookie\.com)\//i.test(item.url);
+      f.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
+      f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups' + (yt ? ' allow-presentation' : ''));
+      f.referrerPolicy = yt ? 'strict-origin-when-cross-origin' : 'no-referrer';
+      if (yt) item = { ...item, url: `https://www.youtube.com/embed/${ytId(item.url)}?autoplay=1&rel=0&playsinline=1&origin=${encodeURIComponent(location.origin)}` };
+      f.src = item.url;
       box.append(f);
       const L = { key, item, el: root, rect: null, rn: undefined };
       L.layout = () => { const st = this.st; if (!st) return; const r = this.root.getBoundingClientRect(); L.rect = { w: r.width, h: r.height }; this.xf(box, st); };
