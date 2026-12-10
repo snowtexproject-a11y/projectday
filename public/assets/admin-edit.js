@@ -19,7 +19,7 @@
     },
   };
 
-  const MIME = { mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', gif: 'image/gif', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', avif: 'image/avif' };
+  const MIME = { mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', ppsx: 'application/vnd.openxmlformats-officedocument.presentationml.slideshow', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', gif: 'image/gif', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', avif: 'image/avif' };
   const mimeOf = (f) => f.type || MIME[(/\.(\w+)$/.exec(f.name) || [])[1]?.toLowerCase()] || 'application/octet-stream';
 
   function xhrPut(blob, name, onP) {
@@ -279,11 +279,21 @@
       const t = d.type;
       if (['ppt', 'pdf', 'doc', 'excel'].includes(t)) {
         src.innerHTML = `<div class="field"><label for="f-file">Document file</label><input id="f-file" type="file" accept="${ACCEPT}">
+          ${t === 'ppt' ? '<label class="chk"><input type="checkbox" id="f-real"> Real PowerPoint (no pictures): animations, GIFs and transitions play. Each viewer moves through slides on their own. Needs a .pptx under 95 MB.</label>' : ''}
           <p class="hint">PDF, PowerPoint (.pptx), Word (.docx), Excel (.xlsx, .csv) and text files. Each page is rendered to an image in your browser. PDF gives the most exact result.</p></div>${summary()}
           <div class="grid2"><div class="field"><label for="f-auto">Auto-advance (seconds, 0 = off)</label><input id="f-auto" type="number" min="0" max="3600" value="${d.autoSec}"></div>
           <label class="chk" style="align-self:end"><input type="checkbox" id="f-loop" ${d.loop ? 'checked' : ''}> Loop</label></div>`;
         $('#f-file', src).onchange = (e) => {
           const f = e.target.files[0]; if (!f) return;
+          if (t === 'ppt' && $('#f-real', src) && $('#f-real', src).checked) {
+            if (!/\.(pptx|ppsx)$/i.test(f.name)) return toast('Real PowerPoint mode needs a .pptx file.', 'bad');
+            return track(f.name, async (hd) => {
+              const up = await putRetry(new Blob([f], { type: mimeOf(f) }), f.name, (p) => hd.set(p * 100));
+              d.type = 'website'; d.mode = 'iframe'; d.pages = [];
+              d.url = 'https://view.officeapps.live.com/op/embed.aspx?src=' + encodeURIComponent(location.origin + up.url);
+              if (!q('#f-name').value) q('#f-name').value = f.name.replace(/\.\w+$/, '');
+            }).then(renderSrc);
+          }
           if (!kindOf(f)) return toast('Unsupported file. Use PDF, PPTX, DOCX, XLSX, CSV or TXT.', 'bad');
           track(f.name, async (hd) => { d.pages = await convertAny(f, hd); if (!q('#f-name').value) q('#f-name').value = f.name.replace(/\.\w+$/, ''); }).then(renderSrc);
         };
