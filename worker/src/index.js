@@ -89,7 +89,10 @@ export default {
 
     if (p.startsWith('/media/')) return serveMedia(req, env, decodeURIComponent(p.slice(7)));
 
-    if (p === '/api/info') return json(await roomCall(env, '/info?code=' + encodeURIComponent(url.searchParams.get('code') || '')));
+    if (p === '/api/info') {
+      const q = new URLSearchParams({ code: url.searchParams.get('code') || '', ip: req.headers.get('cf-connecting-ip') || 'x' });
+      return json(await roomCall(env, '/info?' + q));
+    }
 
     if (p === '/api/login' && req.method === 'POST') {
       if (!env.ADMIN_PASSWORD || !env.SESSION_KEY) return json({ error: 'Set the ADMIN_PASSWORD and SESSION_KEY secrets first.' }, 503);

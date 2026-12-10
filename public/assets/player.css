@@ -12,13 +12,15 @@
 .lb-ov[data-s="waiting"], .lb-ov[data-s="black"], .lb-ov[data-s="blank"] { display: flex; }
 .lb-ov[data-s="black"] > *, .lb-ov[data-s="blank"] > * { display: none; }
 
-.lb-wait { display: flex; flex-direction: column; align-items: center; gap: clamp(22px, 5vmin, 56px);
-  color: #8a929d; font: 500 clamp(13px, 2.4vmin, 24px)/1 'Barlow Condensed', 'Arial Narrow', sans-serif;
-  letter-spacing: .46em; text-transform: uppercase; padding-left: .46em; text-align: center; }
-.lb-tally { position: relative; width: clamp(16px, 3.2vmin, 34px); aspect-ratio: 1; border-radius: 50%;
-  background: #ffb020; box-shadow: 0 0 36px #ffb02066; }
-.lb-tally::before, .lb-tally::after { content: ''; position: absolute; inset: 0; border-radius: 50%;
-  border: 1px solid #ffb020; animation: lbring 3s cubic-bezier(.2, .6, .3, 1) infinite; }
-.lb-tally::after { animation-delay: 1.5s; }
-@keyframes lbring { from { transform: scale(1); opacity: .75; } to { transform: scale(6); opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .lb-tally::before, .lb-tally::after { animation: none; opacity: .25; transform: scale(2.4); } }
+/* Branded default screen: join, waiting and failed item. */
+.lb-bg, .lb-ov[data-s="waiting"] { container-type: size; overflow: hidden;
+  background: linear-gradient(112deg, #08172e 0%, #0f2848 38%, #123a63 74%, #12546f 100%); }
+.lb-bg::after, .lb-ov[data-s="waiting"]::after { content: ''; position: absolute; width: 90cqmin; height: 90cqmin; right: -58cqmin; top: -50cqmin;
+  border-radius: 50%; background: #ffffff0a; border: 7cqmin solid #ffffff08; pointer-events: none; }
+.lb-brand { --h: min(14cqmin, 17cqh); position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; justify-content: center; align-items: flex-start;
+  padding: 6cqmin; text-align: left; color: #fff; font-family: 'Segoe UI', 'Open Sans', system-ui, sans-serif; }
+.lb-co { position: absolute; top: 5cqmin; left: 6cqmin; display: flex; align-items: center; gap: .8em; font-weight: 700; letter-spacing: .08em; font-size: max(12px, calc(var(--h) * .22)); }
+.lb-co i { width: 2px; height: 1em; background: currentColor; }
+.lb-head p { margin: 0 0 1.4em; color: #7fe7dc; font-weight: 700; letter-spacing: .16em; font-size: max(8px, calc(var(--h) * .17)); }
+.lb-head h1 { margin: 0; font-size: var(--h); line-height: 1.05; font-weight: 700; letter-spacing: 0; }
+.lb-head em { display: block; font-style: normal; color: #e6b85c; }

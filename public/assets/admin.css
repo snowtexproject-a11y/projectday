@@ -184,7 +184,7 @@ body.onair .pv { border-color: var(--red); box-shadow: 0 0 0 1px var(--red), 0 0
 
 /* ---- narrow screens: tabs ---- */
 @media (max-width: 1180px) {
-  .tabs { display: flex; gap: 6px; padding: 8px 16px 0; position: sticky; top: 0; z-index: 20; }
+  .tabs { display: flex; gap: 6px; padding: 8px 16px 0; background: var(--bg); position: sticky; top: var(--toph, 0px); z-index: 20; }
   .tabs button { flex: 1; min-height: 42px; border-radius: 6px 6px 0 0; border: 1px solid var(--line2); border-bottom: 0; background: var(--p1); color: var(--mut); cursor: pointer; font: 600 15px var(--disp); letter-spacing: .18em; text-transform: uppercase; }
   .tabs button.on { background: var(--amb); color: #231500; }
   .grid { grid-template-columns: 1fr; }
@@ -194,4 +194,13 @@ body.onair .pv { border-color: var(--red); box-shadow: 0 0 0 1px var(--red), 0 0
   .plist { max-height: none; }
 }
 @media (max-width: 640px) { .grid2 { grid-template-columns: 1fr; } .types { grid-template-columns: repeat(3, 1fr); } .top { gap: 8px; } }
+@media (max-width: 640px) {
+  .top { padding: 8px 10px; gap: 6px; }
+  .top .brand, #connTxt, #clock, .stat span:not(#connTxt) { display: none; }
+  .top .tally-pill { letter-spacing: .1em; padding: 6px 8px; }
+  .top .seg button { min-height: 44px; padding: 0 12px; }
+  .top .stat:first-of-type { margin-left: auto; }
+  .top .grow { order: 1; flex-basis: 100%; height: 0; }
+  .top .key { order: 2; flex: 1 0 auto; min-height: 44px; padding: 0 8px; font-size: 14px; letter-spacing: .04em; }
+}
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

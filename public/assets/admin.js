@@ -441,9 +441,13 @@
     if (t === 'prev' || t === 'next') act(t); else if (t === 'pause') act(S.paused ? 'resume' : 'pause'); else act('screen', { v: t });
   });
 
+  // Mouse and touch clicks drop focus, so shortcuts keep working. Keyboard users keep it.
+  document.addEventListener('click', (e) => { if (e.detail > 0) e.target.closest?.('button,summary')?.blur(); }, true);
+
   document.addEventListener('keydown', (e) => {
     if (!S || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
     const tg = e.target; if (tg.closest && tg.closest('input,select,textarea,[contenteditable]')) return;
+    if (e.key === ' ' && tg.matches && tg.matches('button,summary')) return;
     const it = S.itemId ? items.get(S.itemId) : null, vid = it && it.type === 'video', c = eff(); let used = true;
     switch (e.key) {
       case 'ArrowRight': vid ? act('vseek', { t: vpos() + 5 }) : act('page', { d: 1 }); break;
@@ -460,6 +464,8 @@
     }
     if (used) e.preventDefault();
   });
+
+  new ResizeObserver(() => document.documentElement.style.setProperty('--toph', $('.top').offsetHeight + 'px')).observe($('.top'));
 
   /* ---------- boot ---------- */
   function start() {

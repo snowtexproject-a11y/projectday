@@ -65,14 +65,15 @@ export class Room {
   async fetch(req) {
     const url = new URL(req.url);
     if (url.pathname === '/info') {
-      const need = !!this.settings.accessCode;
-      return J({ codeRequired: need, codeOk: !need || url.searchParams.get('code') === this.settings.accessCode });
+      const need = !!this.settings.accessCode, code = url.searchParams.get('code') || '';
+      const r = await this.checkCode(url.searchParams.get('ip') || 'x', code, '');
+      return J({ codeRequired: need, codeOk: r.ok, retry: r.retry, pass: need && r.ok ? await this.passFor(code) : undefined });
     }
     if (url.pathname === '/rl') return this.rateLimit(url);
     if (url.pathname === '/ws') {
       if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected WebSocket', { status: 426 });
       const role = req.headers.get('x-role') === 'admin' ? 'admin' : 'viewer';
-      if (role === 'viewer' && this.settings.accessCode && url.searchParams.get('code') !== this.settings.accessCode) return new Response('Access code required', { status: 403 });
+      if (role === 'viewer' && !(await this.checkCode(req.headers.get('cf-connecting-ip') || 'x', url.searchParams.get('code') || '', url.searchParams.get('pass') || '')).ok) return new Response('Access code required', { status: 403 });
       const [client, server] = Object.values(new WebSocketPair());
       this.ctx.acceptWebSocket(server, [role]);
       const now = Date.now();
@@ -83,6 +84,28 @@ export class Room {
       return new Response(null, { status: 101, webSocket: client });
     }
     return new Response('Not found', { status: 404 });
+  }
+
+  // A pass proves an earlier correct code, so joined viewers can reconnect while their network is blocked.
+  async passFor(code) {
+    const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(this.env.SESSION_KEY + '|' + code));
+    return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  // Many viewers can share one office IP, so the limit is far looser than for admin login.
+  async checkCode(ip, code, pass) {
+    const want = this.settings.accessCode;
+    if (!want || (pass && pass === await this.passFor(want))) return { ok: true };
+    const k = 'rlc:' + ip, now = Date.now();
+    let rl = (await this.ctx.storage.get(k)) || { n: 0, first: now, until: 0 };
+    if (rl.until > now) return { ok: false, retry: Math.ceil((rl.until - now) / 1000) };
+    if (code === want) return { ok: true };
+    if (code) {
+      if (now - rl.first > 600000) rl = { n: 0, first: now, until: 0 };
+      if (++rl.n >= 30) { rl = { n: 0, first: now, until: now + 300000 }; }
+      await this.ctx.storage.put(k, rl);
+    }
+    return { ok: false };
   }
 
   async rateLimit(url) {
@@ -115,13 +138,16 @@ export class Room {
       const it = cleanItem(m.item);
       if (!it) return this.send(ws, { t: 'err', msg: 'Invalid item' });
       if (JSON.stringify(it).length > 200000) return this.send(ws, { t: 'err', msg: 'Item too large' });
-      const isNew = !this.items.has(it.id);
+      const old = this.items.get(it.id), isNew = !old;
+      const source = (x) => JSON.stringify([x.type, x.mode, x.url, x.pages]);
+      const replaced = !isNew && this.state.itemId === it.id && source(old) !== source(it);
       if (isNew && this.items.size >= MAX_ITEMS) return this.send(ws, { t: 'err', msg: `Playlist limit is ${MAX_ITEMS} items` });
       this.items.set(it.id, it); this.ctx.storage.put('i:' + it.id, it);
       if (isNew) { this.order.push(it.id); this.ctx.storage.put('order', this.order); this.toAdmins({ t: 'order', ids: this.order }); }
       this.toAdmins({ t: 'item', item: it });
       this.tick(now);
-      if (this.state.live || this.state.rehearsal) this.broadcastState();
+      if (replaced) { const s = this.state; s.page = 0; s.pageAt = now; s.vPos = 0; s.vAt = now; }
+      if (replaced || this.running()) this.broadcastState();
     } else if (m.t === 'item-del') {
       if (!this.items.has(m.id)) return;
       this.items.delete(m.id); this.ctx.storage.delete('i:' + m.id);

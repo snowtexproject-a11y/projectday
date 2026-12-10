@@ -7,6 +7,9 @@
   const PAGED = ['ppt', 'pdf', 'doc', 'image'];
   const ytId = (u) => { const m = /(?:youtu\.be\/|v=|embed\/|shorts\/)([\w-]{11})/.exec(u || ''); return m ? m[1] : null; };
 
+  const BRAND = '<div class="lb-co"><span>SNOWTEX</span><i></i><span>SaRa</span></div>'
+    + '<div class="lb-head"><p>ONE DIRECTION \u00b7 ONE TEAM \u00b7 ONE FLOW</p><h1>ONE FLOW<em>2027\u201331</em></h1></div>';
+
   /* ---------------- background music ---------------- */
   class Music {
     constructor(p) { this.p = p; this.ctx = null; this.cur = null; this.key = ''; this.yt = null; }
@@ -84,7 +87,7 @@
       this.audio = !!o.audio;
       this.layers = el('div', 'lb-layers');
       this.ov = el('div', 'lb-ov'); this.ov.dataset.s = 'waiting';
-      this.ov.innerHTML = '<div class="lb-wait"><i class="lb-tally"></i><span>Waiting for broadcast</span></div>';
+      this.ov.innerHTML = '<div class="lb-brand">' + BRAND + '</div>';
       root.append(this.layers, this.ov);
       this.cur = null; this.key = null; this.st = null; this.next = null;
       this.pre = new Map(); this.failed = new Set(); this.music = new Music(this);
@@ -98,7 +101,7 @@
     apply(st, item, next) {
       if (!st) return;
       this.st = st; this.next = next || null;
-      const key = item ? item.id + ':' + st.itemAt : null;
+      const key = item ? [item.id, st.itemAt, item.type, item.mode, item.url, (item.pages || []).map((p) => p.u).join()].join('|') : null;
       if (key !== this.key) this.swap(item, key);
       else if (this.cur) this.cur.item = item;
       this.update();
@@ -155,11 +158,12 @@
         const i = load(n); if (!i) return; L.want = n;
         const done = () => {
           if (L.want !== n) return;
+          L.broken = false; root.style.display = '';
           const p = pages[n]; L.page = n; L.nat = { w: p.w || i.naturalWidth, h: p.h || i.naturalHeight };
           box.replaceChildren(i); L.layout();
         };
         if (i.complete && i.naturalWidth) done();
-        else { i.onload = done; i.onerror = () => { root.style.display = 'none'; this.fail(item.id, key, 'image failed (page ' + (n + 1) + ')'); }; }
+        else { i.onload = done; i.onerror = () => { if (L.want !== n) return; L.broken = true; delete L.cache[n]; root.style.display = 'none'; this.fail(item.id, key, 'image failed (page ' + (n + 1) + ')'); }; }
       };
       L.layout = () => {
         const st = this.st; if (!st || !L.nat) return;
@@ -203,7 +207,7 @@
       this.pre.delete(item.url);
       v.className = 'lb-video'; v.playsInline = true; v.preload = 'auto'; v.controls = false; v.disablePictureInPicture = true;
       if (!v.getAttribute('src')) v.src = item.url;
-      v.onerror = () => { root.style.display = 'none'; this.fail(item.id, key, 'video failed to load'); };
+      v.onerror = () => { L.broken = true; root.style.display = 'none'; this.fail(item.id, key, 'video failed to load'); };
       box.append(v);
       const L = { key, item, el: root, v, rect: null };
       L.layout = () => { const st = this.st; if (!st) return; const r = this.root.getBoundingClientRect(); L.rect = { w: r.width, h: r.height }; v.style.objectFit = st.fit === 'fill' ? 'cover' : 'contain'; this.xf(box, st); };
@@ -231,8 +235,8 @@
       const st = this.st; if (!st) return;
       const item = this.cur && this.cur.item, screen = st.screen || 'waiting';
       if (this.cur) this.cur.update(st);
-      let ov = screen === 'show' ? (item ? 'show' : (this.key ? 'black' : 'waiting')) : screen;
-      if (screen === 'show' && this.key && !this.cur) ov = 'black'; // failed item: black, never a browser error
+      // no item or failed item: branded screen, never blank or a browser error
+      const ov = screen === 'show' ? (item && !this.cur.broken ? 'show' : 'waiting') : screen;
       this.ov.dataset.s = ov;
       const duck = !!(screen === 'show' && item && item.type === 'video' && st.vPlaying && !st.vMuted && st.vVol > 0);
       if (st.music) this.music.update(st.music, duck, screen === 'blank');
@@ -254,5 +258,5 @@
     destroy() { clearInterval(this.timer); this.ro.disconnect(); this.music.stop(); }
   }
 
-  window.LBPlayer = Player; window.LBytId = ytId;
+  window.LBBrand = BRAND; window.LBPlayer = Player; window.LBytId = ytId;
 })();
