@@ -3,7 +3,7 @@
 // Uses the WebSocket Hibernation API so an idle room costs nothing.
 
 const MAX_ITEMS = 300, MAX_LOG = 300, MAX_PAGES = 300;
-const TYPES = ['ppt', 'pdf', 'doc', 'excel', 'image', 'video', 'website'];
+const TYPES = ['ppt', 'pdf', 'doc', 'excel', 'image', 'video', 'website', 'screen'];
 const PAGED = ['ppt', 'pdf', 'doc', 'excel', 'image'];
 const HB = 5000;
 
@@ -31,7 +31,7 @@ function cleanItem(x) {
   return {
     id: x.id, type: x.type, name: str(x.name, 120) || 'Untitled',
     pages: (Array.isArray(x.pages) ? x.pages : []).slice(0, MAX_PAGES)
-      .map((p) => ({ u: clean(p && p.u), w: num(p && p.w, 0, 20000), h: num(p && p.h, 0, 20000) })).filter((p) => p.u),
+      .map((p) => { const o = { u: clean(p && p.u), w: num(p && p.w, 0, 20000), h: num(p && p.h, 0, 20000) }; if (p && Array.isArray(p.g)) o.g = p.g.slice(0, 8).map((g) => ({ u: clean(g && g.u), x: num(g && g.x, -1, 2), y: num(g && g.y, -1, 2), w: num(g && g.w, 0, 2), h: num(g && g.h, 0, 2) })).filter((g) => g.u && g.w > 0 && g.h > 0); return o; }).filter((p) => p.u),
     url: clean(x.url), mode: x.mode === 'snapshot' ? 'snapshot' : 'iframe', dur: num(x.dur, 0, 86400 * 2),
     start: tstamp(x.start), end: tstamp(x.end),
     transition: ['cut', 'fade', 'none'].includes(x.transition) ? x.transition : 'cut',
@@ -78,7 +78,7 @@ export class Room {
       this.ctx.acceptWebSocket(server, [role]);
       const now = Date.now();
       if (this.tick(now)) { this.broadcastState(); }
-      if (role === 'admin') this.sendFull(server); else this.send(server, this.viewerMsg());
+      if (role === 'admin') this.sendFull(server); else { this.send(server, this.viewerMsg()); if (this.frame) try { server.send(this.frame); } catch {} }
       this.hbAdmins();
       await this.schedule();
       return new Response(null, { status: 101, webSocket: client });
@@ -123,12 +123,21 @@ export class Room {
 
   /* ---------- WebSocket handlers ---------- */
   async webSocketMessage(ws, raw) {
-    if (typeof raw !== 'string' || raw.length > 400000) return;
+    if (typeof raw !== 'string') {
+      // Screen-share frame (JPEG) from the admin: remember the latest one and fan it out to viewers.
+      if (raw && raw.byteLength > 0 && raw.byteLength <= 900000 && this.ctx.getTags(ws)[0] === 'admin') {
+        this.frame = raw;
+        for (const w of this.ctx.getWebSockets('viewer')) try { w.send(raw); } catch {}
+      }
+      return;
+    }
+    if (raw.length > 400000) return;
     let m; try { m = JSON.parse(raw); } catch { return; }
     const role = this.ctx.getTags(ws)[0], now = Date.now();
     if (m.t === 'ping') return this.send(ws, { t: 'pong', c: m.c, s: now });
     if (m.t === 'sync') { if (this.tick(now)) this.broadcastState(); return role === 'admin' ? this.sendFull(ws) : this.send(ws, this.viewerMsg()); }
     if (role !== 'admin') { if (m.t === 'fail') this.onFail(m, now); return; }
+    if (m.t === 'scr') { this.frame = null; const o = JSON.stringify({ t: 'soff' }); for (const w of this.ctx.getWebSockets('viewer')) try { w.send(o); } catch {} return; }
 
     if (this.tick(now)) this.broadcastState();
     if (m.t === 'act') {

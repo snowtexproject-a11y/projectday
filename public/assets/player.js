@@ -136,6 +136,7 @@
       if (PAGED.includes(item.type)) return this.buildPaged(item, key);
       if (item.type === 'website') return item.mode === 'snapshot' ? this.buildPaged(item, key) : this.buildWeb(item, key);
       if (item.type === 'video') return this.buildVideo(item, key);
+      if (item.type === 'screen') return this.buildScreen(item, key);
       throw new Error('Unknown item type');
     }
 
@@ -160,7 +161,8 @@
           if (L.want !== n) return;
           L.broken = false; root.style.display = '';
           const p = pages[n]; L.page = n; L.nat = { w: p.w || i.naturalWidth, h: p.h || i.naturalHeight };
-          box.replaceChildren(i); L.layout();
+          const ov = (p.g || []).map((g) => { const o = new Image(); o.draggable = false; o.src = g.u; o.style.cssText = `position:absolute;left:${g.x * 100}%;top:${g.y * 100}%;width:${g.w * 100}%;height:${g.h * 100}%;pointer-events:none;object-fit:fill`; return o; });
+          box.replaceChildren(i, ...ov); L.layout();
         };
         if (i.complete && i.naturalWidth) done();
         else { i.onload = done; i.onerror = () => { if (L.want !== n) return; L.broken = true; delete L.cache[n]; root.style.display = 'none'; this.fail(item.id, key, 'image failed (page ' + (n + 1) + ')'); }; }
@@ -181,6 +183,39 @@
         L.layout();
       };
       L.dispose = () => { L.cache = {}; };
+      return L;
+    }
+
+    screenFrame(blob) { this.frameBlob = blob || null; if (this.cur && this.cur.setFrame) this.cur.setFrame(this.frameBlob); }
+
+    buildScreen(item, key) {
+      const root = el('div', 'lb-layer'), box = el('div', 'lb-box'), img = el('img', 'lb-img'), wait = el('div', 'lb-wait');
+      wait.textContent = 'Waiting for the screen share\u2026'; wait.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#9aa4b2;font:600 18px system-ui,sans-serif;letter-spacing:.04em';
+      img.draggable = false; box.append(img); root.append(box, wait);
+      const L = { key, item, el: root, nat: null, rect: null, url: '' };
+      L.layout = () => {
+        const st = this.st; if (!st || !L.nat) return;
+        const r = this.root.getBoundingClientRect(); if (!r.width || !r.height) return;
+        const k = st.fit === 'fill' ? Math.max(r.width / L.nat.w, r.height / L.nat.h) : Math.min(r.width / L.nat.w, r.height / L.nat.h);
+        const bw = L.nat.w * k, bh = L.nat.h * k;
+        Object.assign(box.style, { width: bw + 'px', height: bh + 'px', left: (r.width - bw) / 2 + 'px', top: (r.height - bh) / 2 + 'px' });
+        L.rect = { w: bw, h: bh }; this.xf(box, st);
+      };
+      L.setFrame = (blob) => {
+        if (!blob) { wait.style.display = 'flex'; box.style.visibility = 'hidden'; return; }
+        const u = URL.createObjectURL(blob), old = L.url, im = new Image();
+        im.onload = () => {
+          if (L.dead) { URL.revokeObjectURL(u); return; }
+          img.src = u; L.url = u; if (old) URL.revokeObjectURL(old);
+          L.nat = { w: im.naturalWidth, h: im.naturalHeight }; wait.style.display = 'none'; box.style.visibility = ''; L.layout();
+        };
+        im.onerror = () => URL.revokeObjectURL(u);
+        im.src = u;
+      };
+      L.update = () => L.layout();
+      L.dispose = () => { L.dead = true; if (L.url) URL.revokeObjectURL(L.url); };
+      box.style.visibility = 'hidden';
+      if (this.frameBlob) L.setFrame(this.frameBlob);
       return L;
     }
 

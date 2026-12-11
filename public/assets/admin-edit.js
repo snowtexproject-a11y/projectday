@@ -111,14 +111,73 @@
     document.body.appendChild(host);
     try { return await fn(host); } finally { host.remove(); }
   }
+  // Reads animation click-steps and GIF pictures straight from the .pptx XML. Returns null if anything is unexpected.
+  async function pptxInfo(buf) {
+    try {
+      const zip = await JSZip.loadAsync(buf), dp = new DOMParser();
+      const rd = async (p) => { const f = zip.file(p); return f ? dp.parseFromString(await f.async('string'), 'application/xml') : null; };
+      const norm = (base, t) => { if (t.startsWith('/')) return t.slice(1); const parts = base.split('/').slice(0, -1); for (const seg of t.split('/')) { if (seg === '..') parts.pop(); else if (seg !== '.') parts.push(seg); } return parts.join('/'); };
+      const relsOf = async (path) => { const d = await rd(path.replace(/([^/]+)$/, '_rels/$1.rels')), m = {}; if (d) for (const r of d.getElementsByTagName('Relationship')) m[r.getAttribute('Id')] = r.getAttribute('Target'); return m; };
+      const pres = await rd('ppt/presentation.xml'), prel = await relsOf('ppt/presentation.xml'); if (!pres) return null;
+      const slides = [];
+      for (const e of pres.getElementsByTagName('p:sldId')) {
+        const path = norm('ppt/presentation.xml', prel[e.getAttribute('r:id')] || ''), sd = await rd(path); if (!sd) { slides.push(null); continue; }
+        const srel = await relsOf(path), tree = sd.getElementsByTagName('p:spTree')[0];
+        const kids = [...tree.children].filter((c) => ['p:sp', 'p:pic', 'p:grpSp', 'p:graphicFrame', 'p:cxnSp'].includes(c.tagName));
+        const shapes = kids.map((c) => {
+          const id = (c.getElementsByTagName('p:cNvPr')[0] || {}).getAttribute ? c.getElementsByTagName('p:cNvPr')[0].getAttribute('id') : '';
+          let gif = '';
+          if (c.tagName === 'p:pic') { const bl = c.getElementsByTagName('a:blip')[0], t = bl && srel[bl.getAttribute('r:embed')]; if (t && /\.gif$/i.test(t)) gif = norm(path, t); }
+          return { id, gif };
+        });
+        const steps = [], tm = sd.getElementsByTagName('p:timing')[0];
+        if (tm) for (const c of tm.getElementsByTagName('p:cTn')) {
+          const nt = c.getAttribute('nodeType'); if (c.getAttribute('presetClass') !== 'entr' || !['clickEffect', 'withEffect', 'afterEffect'].includes(nt)) continue;
+          const ids = [...c.getElementsByTagName('p:spTgt')].map((t) => t.getAttribute('spid'));
+          if (nt === 'clickEffect') steps.push(new Set(ids)); else if (steps.length) ids.forEach((i) => steps[steps.length - 1].add(i));
+        }
+        slides.push({ shapes, steps });
+      }
+      return { zip, slides };
+    } catch (e) { return null; }
+  }
   async function convertPptx(file, h2) {
-    if (!window.pptxPreview) throw new Error('PowerPoint engine did not load. Check your connection.');
+    if (!window.pptxPreview || !window.html2canvas) throw new Error('PowerPoint engine did not load. Check your connection.');
+    const buf = await file.arrayBuffer();
     return withHost(async (host) => {
       h2.set(2, 'Reading slides');
       const pv = window.pptxPreview.init(host, { width: 1280, height: 720, mode: 'list' });
-      await pv.preview(await file.arrayBuffer());
+      await pv.preview(buf.slice(0));
       if (document.fonts && document.fonts.ready) await document.fonts.ready;
-      return rasterize([...host.querySelectorAll('.pptx-preview-slide-wrapper')], h2, 'Slide');
+      const els = [...host.querySelectorAll('.pptx-preview-slide-wrapper')];
+      if (!els.length) throw new Error('No slides found in this file.');
+      const info = await pptxInfo(buf), gifUrl = {}, pages = [];
+      const gifFor = async (path) => {
+        if (gifUrl[path]) return gifUrl[path];
+        const blob = new Blob([await info.zip.file(path).async('arraybuffer')], { type: 'image/gif' });
+        return (gifUrl[path] = (await putRetry(blob, 'a.gif', () => {})).url);
+      };
+      for (let i = 0; i < els.length; i++) {
+        const er = els[i].getBoundingClientRect(), sw = els[i].querySelector('.slide-wrapper'), wr = sw ? [...sw.children] : [];
+        const si = info && info.slides.length === els.length ? info.slides[i] : null, ok = !!si && si.shapes.length === wr.length;
+        const K = ok ? si.steps.length : 0;
+        for (let k = 0; k <= K; k++) {
+          const hidden = new Set(); if (ok) for (let j = k; j < K; j++) si.steps[j].forEach((id) => hidden.add(id));
+          const gifs = [];
+          if (ok) for (let j = 0; j < wr.length; j++) {
+            const sh = si.shapes[j], hide = hidden.has(sh.id) || !!sh.gif;
+            wr[j].style.visibility = hide ? 'hidden' : '';
+            if (sh.gif && !hidden.has(sh.id)) { let r = wr[j].getBoundingClientRect(); if (!r.width || !r.height) r = (wr[j].firstElementChild || wr[j]).getBoundingClientRect(); gifs.push({ u: await gifFor(sh.gif), x: (r.left - er.left) / er.width, y: (r.top - er.top) / er.height, w: r.width / er.width, h: r.height / er.height }); }
+          }
+          if (pages.length >= 300) throw new Error('Over 300 pages (animation steps count as pages). Split the file.');
+          const c = await window.html2canvas(els[i], { scale: 2, backgroundColor: '#ffffff', useCORS: true, logging: false });
+          const blob = await toBlob(c, 0.85);
+          const up = await putRetry(blob, 'page.' + extOf(blob), (p) => h2.set(((i + (k + p) / (K + 1)) / els.length) * 100, `Slide ${i + 1}/${els.length}${K ? ' step ' + (k + 1) + '/' + (K + 1) : ''}`));
+          const pg = { u: up.url, w: c.width, h: c.height }; if (gifs.length) pg.g = gifs; pages.push(pg); c.width = c.height = 0;
+        }
+        wr.forEach((w) => { w.style.visibility = ''; });
+      }
+      return pages;
     });
   }
   async function convertDocx(file, h2) {
@@ -229,7 +288,7 @@
   };
 
   /* ---------------- item editor ---------------- */
-  const TYPES = ['ppt', 'pdf', 'doc', 'excel', 'image', 'video', 'website'];
+  const TYPES = ['ppt', 'pdf', 'doc', 'excel', 'image', 'video', 'website', 'screen'];
   const PAGED = ['ppt', 'pdf', 'doc', 'excel', 'image'];
   const isYT = (u) => !!LBytId(u);
 
@@ -306,6 +365,8 @@
           const fs = [...e.target.files]; if (!fs.length) return;
           track(`${fs.length} image${fs.length > 1 ? 's' : ''}`, async (hd) => { const out = []; for (let i = 0; i < fs.length; i++) out.push(await convertImage(fs[i], hd, i, fs.length)); d.pages = out; if (!q('#f-name').value) q('#f-name').value = fs[0].name.replace(/\.\w+$/, ''); }).then(renderSrc);
         };
+      } else if (t === 'screen') {
+        src.innerHTML = '<p class="hint" style="margin:0">Live screen share. Nothing to upload. Use the Share screen button in the top bar to pick a browser tab or window, then take this item live. Viewers see about 3 frames per second.</p>';
       } else if (t === 'video') {
         src.innerHTML = `<div class="field"><label for="f-file">Video file (MP4 H.264 recommended)</label><input id="f-file" type="file" accept="video/*">
           <label class="chk"><input type="checkbox" id="f-comp"> Compress to about 720p first (runs in real time, keep this tab visible)</label>

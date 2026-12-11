@@ -67,8 +67,10 @@
     ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?code=${encodeURIComponent(code)}&pass=${pass}`);
     ws.onopen = () => { tries = 0; samples = []; for (let i = 0; i < 6; i++) setTimeout(ping, i * 160); clearInterval(pingT); pingT = setInterval(ping, 20000); };
     ws.onmessage = (e) => {
+      if (typeof e.data !== 'string') { P.screenFrame(new Blob([e.data], { type: 'image/jpeg' })); return; }
       let m; try { m = JSON.parse(e.data); } catch { return; }
-      if (m.t === 's') { lastRev = m.rev; P.apply(m.st, m.item, m.next); }
+      if (m.t === 'soff') P.screenFrame(null);
+      else if (m.t === 's') { lastRev = m.rev; P.apply(m.st, m.item, m.next); }
       else if (m.t === 'hb') { if (m.rev !== lastRev) send({ t: 'sync' }); }
       else if (m.t === 'pong') clockSample(m);
     };

@@ -103,7 +103,7 @@
   }
 
   /* ---------- helpers ---------- */
-  const hasSource = (it) => (it.type === 'video' ? !!it.url : it.type === 'website' && it.mode !== 'snapshot' ? !!it.url : (it.pages || []).length > 0);
+  const hasSource = (it) => (it.type === 'screen' ? true : it.type === 'video' ? !!it.url : it.type === 'website' && it.mode !== 'snapshot' ? !!it.url : (it.pages || []).length > 0);
   LB.hasSource = hasSource;
   function nextItem() {
     if (!S) return null;
@@ -265,6 +265,51 @@
     } };
   }
 
+  function deckScreen() {
+    const el = h(`<div class="deck"><div class="row"><button class="key" data-k="share" type="button">Share screen</button><button class="tog" data-k="vis" type="button">Visible</button></div>${ZOOM_ROW}
+      <p class="muted" style="margin:0;font-size:12.5px">Viewers see the tab or window you share, about 3 frames per second.</p></div>`);
+    const q = (k) => el.querySelector(`[data-k="${k}"]`), zw = zoomWire(el);
+    el.addEventListener('click', (e) => {
+      const k = e.target.closest('[data-k]')?.dataset.k, c = eff();
+      if (k === 'share') toggleShare(); else if (k === 'vis') act('visible', { v: !S.visible });
+      else if (k === 'zo') zw.setZ(c.zoom / 1.25); else if (k === 'zi') zw.setZ(c.zoom * 1.25); else if (k === 'zr') zw.setZ(1);
+    });
+    el.addEventListener('input', (e) => { if (e.target.dataset.k === 'z') zw.setZ(+e.target.value); });
+    return { el, sync() { zw.sync(); q('vis').textContent = S.visible ? 'Visible' : 'Hidden'; q('share').textContent = sharing ? 'Stop sharing' : 'Share screen'; }, tick() {} };
+  }
+
+  /* ---------- screen share: JPEG frames over the existing WebSocket ---------- */
+  let sharing = null; const SHARE_Q = { low: [1000, 0.55], mid: [1280, 0.65], high: [1600, 0.75] };
+  async function toggleShare() {
+    if (sharing) return stopShare();
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) return toast('This browser cannot share the screen.', 'bad');
+    let stream; try { stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 5 }, audio: false }); } catch (e) { return; }
+    const vid = document.createElement('video'); vid.muted = true; vid.playsInline = true; vid.srcObject = stream; await vid.play().catch(() => {});
+    const cv = document.createElement('canvas'), g = cv.getContext('2d'), sm = document.createElement('canvas'), sg = sm.getContext('2d', { willReadFrequently: true });
+    sm.width = 64; sm.height = 36; let prev = null, last = 0, busy = false;
+    const loop = setInterval(async () => {
+      if (busy || !vid.videoWidth || !ws || ws.readyState !== 1 || ws.bufferedAmount > 600000) return;
+      sg.drawImage(vid, 0, 0, 64, 36); const d = sg.getImageData(0, 0, 64, 36).data; let diff = 0;
+      if (prev) for (let i = 0; i < d.length; i += 4) diff += Math.abs(d[i] - prev[i]) + Math.abs(d[i + 1] - prev[i + 1]) + Math.abs(d[i + 2] - prev[i + 2]);
+      const now = Date.now(); if (prev && diff < 600 && now - last < 4000) return;
+      prev = d; last = now; busy = true;
+      try {
+        const [maxW] = SHARE_Q[$('#shareQ').value] || SHARE_Q.mid, sc = Math.min(1, maxW / vid.videoWidth); cv.width = Math.round(vid.videoWidth * sc); cv.height = Math.round(vid.videoHeight * sc); g.drawImage(vid, 0, 0, cv.width, cv.height);
+        const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', (SHARE_Q[$('#shareQ').value] || SHARE_Q.mid)[1]));
+        if (blob && blob.size < 880000 && ws && ws.readyState === 1) { ws.send(await blob.arrayBuffer()); if (P) P.screenFrame(blob); }
+      } finally { busy = false; }
+    }, 330);
+    stream.getVideoTracks()[0].addEventListener('ended', stopShare);
+    sharing = { stream, loop }; $('#btnShare').classList.add('on'); $('#btnShare').textContent = 'Stop sharing'; if (deck && deck.sync) deck.sync();
+    toast('Sharing. Add or take a Screen item so viewers see it.');
+  }
+  function stopShare() {
+    if (!sharing) return; clearInterval(sharing.loop); sharing.stream.getTracks().forEach((t) => t.stop()); sharing = null;
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'scr', on: false })); if (P) P.screenFrame(null);
+    $('#btnShare').classList.remove('on'); $('#btnShare').textContent = 'Share screen'; if (deck && deck.sync) deck.sync();
+  }
+  $('#btnShare').addEventListener('click', toggleShare);
+
   function deckWeb(it) {
     const el = h(`<div class="deck"><div class="row"><button class="key" data-k="reload" type="button">${ic('reload')}Reload page</button><button class="tog" data-k="vis" type="button">Visible</button>
       <label class="num">Auto-reload <input type="number" min="0" max="86400" data-k="rel" aria-label="Seconds between reloads"> s</label></div>${ZOOM_ROW}
@@ -322,7 +367,7 @@
     const box = $('#deck'); box.innerHTML = '';
     $('#deckTitle').textContent = it ? `Controls · ${it.type.toUpperCase()}` : 'Controls';
     if (!it) { box.innerHTML = '<p class="empty muted">Nothing on program. Take an item from the playlist.</p>'; deck = { sync() {}, tick() {} }; return; }
-    deck = it.type === 'video' ? deckVideo(it) : it.type === 'website' && it.mode !== 'snapshot' ? deckWeb(it) : deckPaged(it);
+    deck = it.type === 'screen' ? deckScreen(it) : it.type === 'video' ? deckVideo(it) : it.type === 'website' && it.mode !== 'snapshot' ? deckWeb(it) : deckPaged(it);
     box.append(deck.el);
   }
 
