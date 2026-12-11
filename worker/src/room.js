@@ -323,6 +323,7 @@ export class Room {
       case 'amute': s.amute = !!m.v; this.L(s.amute ? 'ALL AUDIO MUTED' : 'All audio unmuted'); return true;
       case 'mplay': mu.pos = this.mcur(now); mu.at = now; mu.playing = !!mu.url; this.L('Music play'); return true;
       case 'mpause': this.mfreeze(now); this.L('Music pause'); return true;
+      case 'mseek': if (!mu.url) return false; mu.pos = num(m.v, 0, 86400, 0); mu.at = now; return true;
       case 'mvol': mu.vol = num(m.v, 0, 1, 0.7); return true;
       case 'mmute': mu.muted = !!m.v; this.L('Music ' + (mu.muted ? 'muted' : 'unmuted')); return true;
       case 'mloop': mu.loop = !!m.v; return true;

@@ -140,7 +140,7 @@
     const ul = $('#plist'); if (!S) return;
     $('#plCount').textContent = order.length + (order.length === 1 ? ' item' : ' items');
     const nx = nextItem(); ul.innerHTML = '';
-    if (!order.length) { ul.innerHTML = '<li class="empty muted">Empty. Add an item or import Data_base.xlsx.</li>'; return; }
+    if (!order.length) { ul.innerHTML = '<li class="empty muted">Empty. Add an item.</li>'; return; }
     order.forEach((id, i) => {
       const it = items.get(id); if (!it) return;
       const pgm = S.itemId === id, next = !pgm && nx && nx.id === id, fl = flags[id], ok = hasSource(it);
@@ -159,7 +159,7 @@
   $('#plist').addEventListener('click', (e) => {
     const b = e.target.closest('[data-a]'); if (!b) return;
     const id = b.closest('.pli').dataset.id;
-    if (b.dataset.a === 'take') act('item', { id }); else LB.openEditor(id);
+    if (b.dataset.a === 'take') chooseDest(b, { pgm: () => takeItemTo(id, 'pgm'), pvw: () => takeItemTo(id, 'pvw') }); else LB.openEditor(id);
   });
   $('#plist').addEventListener('dragstart', (e) => {
     const g = e.target.closest('.grip'); if (!g) return;
@@ -322,7 +322,7 @@
       else if (k === 'crop') { cropping = cropping === id ? null : id; renderStudio(); }
       else if (k === 'uncrop') { if (slots[id]) { slots[id].crop = null; if (id === pgm) { sst.prev = null; sendNow = true; } } cropping = null; renderStudio(); }
       else if (k === 'take') takeStudio();
-      else if (k === 'takeit') takeStudio(id);
+      else if (k === 'takeit') { const on = id === pgm; chooseDest(e.target.closest('[data-k="takeit"]'), { off: on ? { pgm: 'This slot is already the program.' } : { pvw: 'This slot is already the preview.' }, pgm: () => takeSlotTo(id, 'pgm'), pvw: () => takeSlotTo(id, 'pvw') }); }
       else if (k === 'freeze') { frozen = !frozen; if (!frozen) sendNow = true; renderStudio(); }
     });
     el.addEventListener('change', (e) => {
@@ -355,8 +355,9 @@
       const si = sel[id] && items.get(sel[id]), ib = q('item'), want = ['<option value="">Playlist item…</option>', ...order.map((i) => items.get(i)).filter((it) => it && it.type !== 'screen').map((it) => `<option value="${esc(it.id)}">${esc(it.name)}</option>`)].join('');
       if (ib._h !== want && document.activeElement !== ib) { ib._h = want; ib.innerHTML = want; } ib.value = si ? si.id : '';
       if (sel[id] && !si) sel[id] = null;
-      q('empty').hidden = !!sl; q('stop').disabled = !sl && !si; if (si) { q('empty').hidden = false; thumbFor(si, q('empty')); q('empty').style.cssText = 'background-size:contain;background-repeat:no-repeat;background-position:center'; } else if (!sl) { q('empty').textContent = 'No source'; q('empty').style.backgroundImage = ''; }
+      q('empty').hidden = !!sl; q('stop').disabled = !sl && !si; if (si) { q('empty').hidden = false; q('empty').style.cssText = 'background-size:contain;background-repeat:no-repeat;background-position:center'; thumbFor(si, q('empty')); } else if (!sl) { q('empty').textContent = 'No source'; q('empty').style.cssText = ''; }
       q('takeit').disabled = !sl && !si;
+      q('crop').hidden = q('uncrop').hidden = !!si; q('wrap').style.aspectRatio = si ? '16 / 9' : q('wrap').style.aspectRatio;
       q('crop').disabled = !sl; q('uncrop').disabled = !sl || !sl.crop;
       q('crop').classList.toggle('on', cropping === id); q('wrap').classList.toggle('cropping', cropping === id);
       q('pick').textContent = sl ? 'Change source' : 'Pick source';
@@ -419,6 +420,42 @@
     const out = new Uint8Array(1 + d.length * 2), dv = new DataView(out.buffer); out[0] = 0xA1;
     for (let i = 0; i < d.length; i++) dv.setInt16(1 + i * 2, Math.max(-1, Math.min(1, d[i])) * 32767, true);
     ws.send(out.buffer);
+  }
+
+  /* ---------- destination chooser: every Take asks Program or Preview first ---------- */
+  function chooseDest(anchor, opt) {
+    document.querySelectorAll('.destmenu').forEach((m) => m.remove());
+    const m = h(`<div class="destmenu" role="menu"><span>Show on</span>
+      <button class="key sm primary" data-d="pgm" type="button" role="menuitem">Program</button>
+      <button class="key sm" data-d="pvw" type="button" role="menuitem">Preview</button></div>`);
+    for (const d of ['pgm', 'pvw']) { const b = m.querySelector(`[data-d="${d}"]`); if (opt.off && opt.off[d]) { b.disabled = true; b.title = opt.off[d]; } }
+    document.body.append(m);
+    const r = anchor.getBoundingClientRect(), w = m.offsetWidth;
+    m.style.top = Math.min(window.innerHeight - m.offsetHeight - 8, r.bottom + 6) + 'px';
+    m.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w)) + 'px';
+    const close = () => { m.remove(); document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', esc, true); };
+    const away = (e) => { if (!m.contains(e.target)) close(); };
+    const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    m.addEventListener('click', (e) => { const d = e.target.closest('[data-d]'); if (!d || d.disabled) return; close(); (d.dataset.d === 'pgm' ? opt.pgm : opt.pvw)(); });
+    document.addEventListener('pointerdown', away, true); document.addEventListener('keydown', esc, true);
+    m.querySelector('button:not([disabled])')?.focus();
+  }
+  // playlist item -> the current program slot (goes on air) or the current preview slot (stays off air)
+  function takeItemTo(id, where) {
+    const it = items.get(id); if (!it) return;
+    const slot = where === 'pgm' ? pgm : pgm === 'A' ? 'B' : 'A';
+    if (it.type === 'screen') {
+      if (where === 'pvw') return toast('A Screen item is fed by the slots above. Pick a source in the preview slot instead.', 'bad');
+      return act('item', { id });
+    }
+    if (!studio) return;
+    dropSource(slot, false); sel[slot] = id; renderStudio();
+    if (where === 'pgm') act('item', { id }); else toast(`"${it.name}" is in the preview slot.`, 'ok');
+  }
+  function takeSlotTo(id, where) {
+    if (where === 'pgm') return takeStudio(id);
+    if (id === pgm) return toast('That slot is the program. Take the other slot to move it to preview.', 'bad');
+    toast('Already in the preview slot.', 'ok');
   }
 
   function takeStudio(target) {
@@ -593,23 +630,27 @@
   function buildMusic() {
     const el = h(`<div class="deck">
       <div class="row"><span class="lbl">Track</span><b data-k="name" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">None</b><span class="mono muted" data-k="pos"></span></div>
-      <div class="row"><button class="key" data-k="play" type="button" style="min-width:104px">Play</button><button class="tog" data-k="mute" type="button">Mute</button><button class="tog" data-k="loop" type="button">Loop</button>
-        <span class="lbl" style="min-width:0">Vol</span><input type="range" class="grow" data-k="vol" min="0" max="1" step="0.01" aria-label="Music volume"></div>
+      <div class="row"><button class="key" data-k="play" type="button" style="min-width:104px">Play</button><button class="tog" data-k="mute" type="button">Mute</button><button class="tog" data-k="loop" type="button">Loop</button><span class="muted" style="font-size:12.5px">Volume is in the Audio mixer.</span></div>
+      <div class="row"><span class="mono muted" data-k="cur" style="min-width:44px">0:00</span><input type="range" class="grow" data-k="seek" min="0" max="1" step="0.1" value="0" disabled aria-label="Music position"><span class="mono muted" data-k="dur" style="min-width:44px;text-align:right">0:00</span></div>
       <div class="row"><label class="num">Crossfade <input type="number" min="0" max="10" step="0.5" data-k="xf" aria-label="Crossfade seconds"> s</label>
         <select data-k="pick" class="grow" aria-label="Pick a track"></select></div>
       <div class="row"><input type="url" data-k="yt" placeholder="YouTube link" aria-label="YouTube link" style="flex:1;min-width:140px;min-height:36px;background:var(--p1);border:1px solid var(--line2);border-radius:4px;padding:0 10px">
         <button class="key sm" data-k="ytgo" type="button">Play link</button><button class="key sm" data-k="up" type="button">Upload audio</button><input type="file" accept="audio/*" data-k="file" hidden>
         <button class="key sm danger" data-k="stop" type="button">Stop</button></div></div>`);
-    const q = (k) => el.querySelector(`[data-k="${k}"]`), vol = throttle((v) => act('mvol', { v }), 80);
-    let list = [];
+    const q = (k) => el.querySelector(`[data-k="${k}"]`);
+    let list = [], seeking = false; const dur = {};
+    const probe = (u) => { if (dur[u] !== undefined) return; dur[u] = 0; const a = new Audio(); a.preload = 'metadata'; a.onloadedmetadata = () => { dur[u] = isFinite(a.duration) ? a.duration : -1; }; a.onerror = () => { dur[u] = -1; }; a.src = u; };
     const ui = {
       el, fill() { list = tracks(); q('pick').innerHTML = '<option value="">Set track…</option>' + list.map((t, i) => `<option value="${i}">${esc((t.kind === 'youtube' ? '▶ ' : '♪ ') + t.name)}</option>`).join(''); },
       sync() {
         const m = S.music; q('name').textContent = m.url ? (m.name || m.url) : 'None';
         q('play').textContent = m.playing ? 'Pause' : 'Play'; q('play').classList.toggle('on', m.playing);
         q('mute').classList.toggle('on', m.muted); q('loop').classList.toggle('on', m.loop);
-        if (document.activeElement !== q('vol')) q('vol').value = m.vol; if (document.activeElement !== q('xf')) q('xf').value = m.xf;
-        const p = m.playing ? m.pos + (srvNow() - m.at) / 1000 : m.pos; q('pos').textContent = m.url && m.kind === 'file' ? fmtDur(p) : '';
+        if (document.activeElement !== q('xf')) q('xf').value = m.xf;
+        const p = Math.max(0, m.playing ? m.pos + (srvNow() - m.at) / 1000 : m.pos); q('pos').textContent = '';
+        const sk = q('seek'); let d = 0; if (m.url && m.kind === 'file') { probe(m.url); d = dur[m.url] > 0 ? dur[m.url] : 0; }
+        if (d) { const t = m.loop ? p % d : Math.min(p, d); sk.disabled = false; sk.max = d; if (!seeking) sk.value = t; q('cur').textContent = fmtDur(seeking ? +sk.value : t); q('dur').textContent = fmtDur(d); }
+        else { sk.disabled = true; sk.max = 1; sk.value = 0; q('cur').textContent = m.url && m.kind === 'youtube' ? '' : fmtDur(0); q('dur').textContent = m.url && m.kind === 'youtube' ? 'YouTube' : '0:00'; }
       },
     };
     el.addEventListener('click', async (e) => {
@@ -625,7 +666,8 @@
       else if (k === 'xf') act('mxf', { v: +e.target.value });
       else if (k === 'file' && e.target.files[0]) { try { const t = await LB.uploadAudio(e.target.files[0]); (LB.sessionTracks = LB.sessionTracks || []).push(t); ui.fill(); act('mset', t); } catch (err) { toast(err.message, 'bad'); } e.target.value = ''; }
     });
-    el.addEventListener('input', (e) => { if (e.target.dataset.k === 'vol') vol(+e.target.value); });
+    el.addEventListener('input', (e) => { if (e.target.dataset.k === 'seek') { seeking = true; q('cur').textContent = fmtDur(+e.target.value); } });
+    el.addEventListener('change', (e) => { if (e.target.dataset.k === 'seek') { seeking = false; act('mseek', { v: +e.target.value }); } });
     ui.fill(); return ui;
   }
 
@@ -669,8 +711,6 @@
   $('#simApply').onclick = () => act('sim', { at: fromInput($('#simAt').value) || 0, speed: +$('#simSpeed').value });
   $('#ovrStay').onclick = () => act('ovr-stay'); $('#ovrResume').onclick = () => act('ovr-resume');
   $('#btnAdd').onclick = () => LB.openEditor(); $('#btnPreflight').onclick = () => LB.preflight();
-  $('#btnImport').onclick = () => $('#fileXlsx').click();
-  $('#fileXlsx').onchange = (e) => { if (e.target.files[0]) LB.importXlsx(e.target.files[0]); e.target.value = ''; };
   $('#saveCode').onclick = () => { send({ t: 'settings', accessCode: $('#accessCode').value.trim() }); toast('Access code saved', 'ok'); };
   $('#monitor').onchange = (e) => { P.setAudio(e.target.checked); };
   $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (!b) return; $$('#tabs button').forEach((x) => x.classList.toggle('on', x === b)); $('#grid').dataset.tab = b.dataset.tab; });

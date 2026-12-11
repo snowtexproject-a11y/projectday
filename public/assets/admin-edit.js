@@ -487,43 +487,4 @@
     const sum = $('#pre-sum', dlg); sum.textContent = red ? `${red} problem${red > 1 ? 's' : ''}` : amber ? `Ready · ${amber} warning${amber > 1 ? 's' : ''}` : 'All green';
     sum.style.color = red ? 'var(--red)' : amber ? 'var(--amb)' : 'var(--grn)';
   };
-
-  /* ---------------- spreadsheet import (Data_base.xlsx) ---------------- */
-  function parseTime(v) {
-    if (v === '' || v == null) return null;
-    if (typeof v === 'number') {
-      const u = new Date(Math.round((v - 25569) * 86400000));
-      if (v < 1) { const t = new Date(); t.setHours(u.getUTCHours(), u.getUTCMinutes(), u.getUTCSeconds(), 0); return t.getTime(); }
-      return new Date(u.getUTCFullYear(), u.getUTCMonth(), u.getUTCDate(), u.getUTCHours(), u.getUTCMinutes(), u.getUTCSeconds()).getTime();
-    }
-    if (v instanceof Date) return v.getTime();
-    const s = String(v).trim(), m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?$/i.exec(s);
-    if (m) { let hh = +m[1]; if (m[4]) hh = (hh % 12) + (/pm/i.test(m[4]) ? 12 : 0); const d = new Date(); d.setHours(hh, +m[2], +(m[3] || 0), 0); return d.getTime(); }
-    const d = new Date(s); return isNaN(d) ? null : d.getTime();
-  }
-  const TMAP = { excel: 'excel', xlsx: 'excel', xls: 'excel', csv: 'excel', sheet: 'excel', spreadsheet: 'excel', ppt: 'ppt', pptx: 'ppt', powerpoint: 'ppt', slides: 'ppt', pdf: 'pdf', doc: 'doc', docx: 'doc', word: 'doc', document: 'doc', image: 'image', img: 'image', photo: 'image', picture: 'image', video: 'video', website: 'website', web: 'website', link: 'website', url: 'website', site: 'website', page: 'website' };
-
-  LB.importXlsx = async (file) => {
-    if (!window.XLSX) return toast('Spreadsheet engine did not load.', 'bad');
-    try {
-      const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
-      const name = wb.SheetNames.find((n) => /task/i.test(n)) || wb.SheetNames[0];
-      const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: '', raw: true });
-      const out = [];
-      for (const raw of rows) {
-        const r = {}; for (const k in raw) r[k.toLowerCase().replace(/[^a-z]/g, '')] = raw[k];
-        const nm = String(r.name || '').trim(); if (!nm) continue;
-        const link = String(r.link || '').trim(), mlink = String(r.backgroundmusiclink || r.music || '').trim();
-        let type = TMAP[String(r.type || '').toLowerCase().trim()];
-        if (!type) type = /\.pdf/i.test(link) ? 'pdf' : /\.(pptx?)/i.test(link) ? 'ppt' : /\.(xlsx?|csv)/i.test(link) ? 'excel' : /\.docx?/i.test(link) ? 'doc' : /\.(mp4|mov|webm)/i.test(link) ? 'video' : /\.(png|jpe?g|webp|gif)/i.test(link) ? 'image' : 'website';
-        const it = { id: LB.uid(), type, name: nm.slice(0, 120), pages: [], url: type === 'website' && /^https?:\/\//i.test(link) ? link : '', mode: 'iframe', dur: 0, start: parseTime(r.starttime), end: parseTime(r.endtime), transition: 'cut', autoSec: 0, loop: false, reloadSec: 0, music: { mode: 'continue', kind: '', url: '', name: '', gain: 1 }, note: '' };
-        if (type !== 'website' && link) it.note = 'Source: ' + link;
-        if (mlink) { if (isYT(mlink)) it.music = { mode: 'start', kind: 'youtube', url: mlink, name: 'YouTube ' + LBytId(mlink), gain: 1 }; else it.note = (it.note ? it.note + ' | ' : '') + 'Music: ' + mlink; }
-        it.note = it.note.slice(0, 300); out.push(it);
-      }
-      if (!out.length) return toast('No rows found. Expected columns: Name, Link, Type, Background Music Link, Start time, End Time.', 'bad');
-      if (!confirm(`Import ${out.length} item${out.length > 1 ? 's' : ''} from "${name}"? They are added after the current playlist. Files still need uploading.`)) return;
-      out.forEach((it) => LB.putItem(it)); toast(`Imported ${out.length} items. Upload the files, then run Preflight.`, 'ok');
-    } catch (e) { toast('Could not read the spreadsheet: ' + e.message, 'bad'); }
-  };
 })();

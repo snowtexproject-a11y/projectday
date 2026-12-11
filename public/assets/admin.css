@@ -216,3 +216,7 @@ body.onair .pv { border-color: var(--red); box-shadow: 0 0 0 1px var(--red), 0 0
   .top .key { order: 2; flex: 1 0 auto; min-height: 44px; padding: 0 8px; font-size: 14px; letter-spacing: .04em; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+.destmenu { position: fixed; z-index: 1000; display: flex; align-items: center; gap: 6px; padding: 8px; background: var(--p3); border: 1px solid var(--line2); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.55); }
+.destmenu span { font: 500 11px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--mut); padding: 0 4px; }
+.destmenu .key:disabled { opacity: .4; cursor: not-allowed; }
