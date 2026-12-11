@@ -286,7 +286,10 @@
   const FRAME_MAX = 960000; // stays under the 1 MiB WebSocket message limit
   const WORKLET = "class P extends AudioWorkletProcessor{constructor(){super();this.b=[];this.n=0;this.need=Math.round(sampleRate*0.2)}process(i){const c=i[0]&&i[0][0];if(c){this.b.push(new Float32Array(c));this.n+=c.length;if(this.n>=this.need){const o=new Float32Array(this.n);let k=0;for(const x of this.b){o.set(x,k);k+=x.length}this.b=[];this.n=0;this.port.postMessage(o,[o.buffer])}}return true}}registerProcessor('lb-cap',P)";
   const slots = { A: null, B: null }, sst = { minInt: 83, adapt: 1, ok: 0, prev: null, busy: false, lastSend: 0, sharpAt: 0, sent: [], loop: 0, statAt: 0 };
-  const cfg = { A: { ratio: '16:9', q: 'k2' }, B: { ratio: '16:9', q: 'k2' } }; // per-window picture shape and quality
+  const cfg = { A: { ratio: '16:9', q: 'k2', z: 1 }, B: { ratio: '16:9', q: 'k2', z: 1 } }; // per-window picture shape and quality
+  const ZSTEPS = [1, 1.25, 1.5, 2, 3, 4];
+  // the part of the picture that is sent: the crop, then zoomed in on its centre
+  const region = (c, z) => { const b = c || { x: 0, y: 0, w: 1, h: 1 }; return z > 1 ? { x: b.x + b.w * (1 - 1 / z) / 2, y: b.y + b.h * (1 - 1 / z) / 2, w: b.w / z, h: b.h / z } : b; };
   const RATIOS = { '16:9': 16 / 9, '16:10': 1.6, '4:3': 4 / 3, '21:9': 21 / 9, source: 0 };
   const sel = { A: null, B: null }; // playlist item chosen for a slot instead of a screen source
   let studio = null, mixerUI = null, selSlot = 'B', pgm = 'A', frozen = false, sendNow = true, airWas = false, cropping = null;
@@ -305,7 +308,7 @@
     } catch (e) { sl.rd = null; }
   }
   const cropRect = (sl) => {
-    const [vw, vh] = dimsOf(sl), c = sl.crop;
+    const [vw, vh] = dimsOf(sl), c = (sl.crop || cfg[pgm].z > 1) ? region(sl.crop, cfg[pgm].z) : null;
     return c ? { x: Math.round(c.x * vw), y: Math.round(c.y * vh), w: Math.max(16, Math.round(c.w * vw)), h: Math.max(16, Math.round(c.h * vh)) } : { x: 0, y: 0, w: vw, h: vh };
   };
 
@@ -318,7 +321,7 @@
   function buildStudio() {
     const slot = (id) => `<div class="slot" data-s="${id}"><div class="shead"><b>${id}</b><span class="stag" data-k="tag"></span><span class="grow"></span><span class="muted" data-k="aud"></span></div>
       <div class="vwrap" data-k="wrap"><video muted playsinline></video><div class="cropbox" data-k="box" hidden></div><div class="empty" data-k="empty">No source</div></div>
-      <div class="row"><label class="num">Shape <select data-k="ratio" aria-label="Window shape"><option value="16:9">16:9</option><option value="16:10">16:10</option><option value="4:3">4:3</option><option value="21:9">21:9</option><option value="source">Like source</option></select></label><label class="num">Quality <select data-k="qual" aria-label="Window quality"><option value="low">Low</option><option value="mid">Medium</option><option value="high">High</option><option value="k2">2K</option></select></label></div>
+      <div class="row"><label class="num">Shape <select data-k="ratio" aria-label="Window shape"><option value="16:9">16:9</option><option value="16:10">16:10</option><option value="4:3">4:3</option><option value="21:9">21:9</option><option value="source">Like source</option></select></label><label class="num">Quality <select data-k="qual" aria-label="Window quality"><option value="low">Low</option><option value="mid">Medium</option><option value="high">High</option><option value="k2">2K</option></select></label><span class="grow"></span><div class="zoom" role="group" aria-label="Zoom"><button class="key sm" data-k="zout" type="button" aria-label="Zoom out">−</button><button class="key sm" data-k="zreset" type="button" title="Reset zoom">100%</button><button class="key sm" data-k="zin" type="button" aria-label="Zoom in">+</button></div></div>
       <div class="row"><button class="key sm" data-k="pick" type="button">Pick source</button><select data-k="item" aria-label="Playlist item for this slot"></select><button class="key sm" data-k="crop" type="button">Crop</button><button class="key sm" data-k="uncrop" type="button">Reset crop</button><button class="key sm danger" data-k="stop" type="button">Stop</button></div></div>`;
     const el = h(`<div class="deck stu"><div class="slots">${slot('A')}${slot('B')}</div>
       <div class="row selbar"><span class="lbl">Controls for</span><div class="seg" role="group" aria-label="Selected window"><button type="button" data-k="selA">A</button><button type="button" data-k="selB">B</button></div><span class="muted" data-k="selrole"></span></div>
@@ -334,6 +337,7 @@
       if (k === 'pick') pickSource(id); else if (k === 'stop') { if (sel[id]) { sel[id] = null; renderStudio(); } else dropSource(id, true); }
       else if (k === 'crop') { cropping = cropping === id ? null : id; renderStudio(); }
       else if (k === 'uncrop') { if (slots[id]) { slots[id].crop = null; if (id === pgm) { sst.prev = null; sendNow = true; } } cropping = null; renderStudio(); }
+      else if (k === 'zin' || k === 'zout' || k === 'zreset') { const c = cfg[id], i = ZSTEPS.indexOf(c.z); c.z = k === 'zreset' ? 1 : ZSTEPS[Math.max(0, Math.min(ZSTEPS.length - 1, (i < 0 ? 0 : i) + (k === 'zin' ? 1 : -1)))]; if (id === pgm) { sst.prev = null; sendNow = true; } renderStudio(); }
       else if (k === 'take') takeStudio(selSlot);
       else if (k === 'freeze') { frozen = !frozen; if (!frozen) sendNow = true; renderStudio(); }
     });
@@ -377,7 +381,8 @@
       q('crop').classList.toggle('on', cropping === id); q('wrap').classList.toggle('cropping', cropping === id);
       q('pick').textContent = sl ? 'Change source' : 'Pick source';
       q('aud').textContent = sl ? (sl.audio ? 'sound on' : 'no sound') : si ? si.type : '';
-      const b = q('box'); if (sl && sl.crop) { const f = fit(q('wrap'), sl); b.hidden = false; Object.assign(b.style, { left: (f.x + sl.crop.x * f.w) * 100 + '%', top: (f.y + sl.crop.y * f.h) * 100 + '%', width: sl.crop.w * f.w * 100 + '%', height: sl.crop.h * f.h * 100 + '%' }); } else b.hidden = true;
+      const zz = cfg[id].z, b = q('box'); q('zreset').textContent = Math.round(zz * 100) + '%'; q('zout').disabled = q('zreset').disabled = !sl || zz <= 1; q('zin').disabled = !sl || zz >= ZSTEPS[ZSTEPS.length - 1];
+      if (sl && (sl.crop || zz > 1)) { const f = fit(q('wrap'), sl), g = region(sl.crop, zz); b.hidden = false; Object.assign(b.style, { left: (f.x + g.x * f.w) * 100 + '%', top: (f.y + g.y * f.h) * 100 + '%', width: g.w * f.w * 100 + '%', height: g.h * f.h * 100 + '%' }); } else b.hidden = true;
     }
     const f = studio.querySelector('[data-k="freeze"]'); f.classList.toggle('on', frozen); f.textContent = frozen ? 'Frozen' : 'Freeze';
     const S_ = (k) => studio.querySelector(`[data-k="${k}"]`), isP = selSlot === pgm;

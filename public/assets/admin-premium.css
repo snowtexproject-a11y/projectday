@@ -153,3 +153,7 @@ body.monitor .tabs button { pointer-events: auto; opacity: 1; }
 .vwrap video { object-fit: contain; }
 
 .slot .row .num select { min-height: 32px; padding: 4px 6px; }
+
+.zoom { display: inline-flex; gap: 4px; margin-left: auto; }
+.zoom .key { min-width: 38px; padding: 0 8px; }
+.zoom [data-k="zreset"] { min-width: 58px; font-family: var(--mono); font-size: 12px; }
