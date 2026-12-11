@@ -286,10 +286,11 @@
   const FRAME_MAX = 960000; // stays under the 1 MiB WebSocket message limit
   const WORKLET = "class P extends AudioWorkletProcessor{constructor(){super();this.b=[];this.n=0;this.need=Math.round(sampleRate*0.2)}process(i){const c=i[0]&&i[0][0];if(c){this.b.push(new Float32Array(c));this.n+=c.length;if(this.n>=this.need){const o=new Float32Array(this.n);let k=0;for(const x of this.b){o.set(x,k);k+=x.length}this.b=[];this.n=0;this.port.postMessage(o,[o.buffer])}}return true}}registerProcessor('lb-cap',P)";
   const slots = { A: null, B: null }, sst = { minInt: 83, adapt: 1, ok: 0, prev: null, busy: false, lastSend: 0, sharpAt: 0, sent: [], loop: 0, statAt: 0 };
-  const cfg = { A: { ratio: '16:9', q: 'k2', z: 1 }, B: { ratio: '16:9', q: 'k2', z: 1 } }; // per-window picture shape and quality
+  const cfg = { A: { ratio: '16:9', q: 'k2', z: 1, cx: 0.5, cy: 0.5 }, B: { ratio: '16:9', q: 'k2', z: 1, cx: 0.5, cy: 0.5 } }; // per-window picture shape and quality
+  const ICON_ON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M3 9v6h4l5 4V5L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg>', ICON_OFF = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M3 9v6h4l5 4V5L7 9H3zm13.6 3l2.4-2.4-1.4-1.4-2.4 2.4-2.4-2.4-1.4 1.4 2.4 2.4-2.4 2.4 1.4 1.4 2.4-2.4 2.4 2.4 1.4-1.4-2.4-2.4z"/></svg>';
   const ZSTEPS = [1, 1.25, 1.5, 2, 3, 4];
   // the part of the picture that is sent: the crop, then zoomed in on its centre
-  const region = (c, z) => { const b = c || { x: 0, y: 0, w: 1, h: 1 }; return z > 1 ? { x: b.x + b.w * (1 - 1 / z) / 2, y: b.y + b.h * (1 - 1 / z) / 2, w: b.w / z, h: b.h / z } : b; };
+  const region = (c, z, cx = 0.5, cy = 0.5) => { const b = c || { x: 0, y: 0, w: 1, h: 1 }; return z > 1 ? { x: b.x + b.w * (1 - 1 / z) * cx, y: b.y + b.h * (1 - 1 / z) * cy, w: b.w / z, h: b.h / z } : b; };
   const RATIOS = { '16:9': 16 / 9, '16:10': 1.6, '4:3': 4 / 3, '21:9': 21 / 9, source: 0 };
   const sel = { A: null, B: null }; // playlist item chosen for a slot instead of a screen source
   let studio = null, mixerUI = null, selSlot = 'B', pgm = 'A', frozen = false, sendNow = true, airWas = false, cropping = null;
@@ -308,7 +309,7 @@
     } catch (e) { sl.rd = null; }
   }
   const cropRect = (sl) => {
-    const [vw, vh] = dimsOf(sl), c = (sl.crop || cfg[pgm].z > 1) ? region(sl.crop, cfg[pgm].z) : null;
+    const [vw, vh] = dimsOf(sl), c = (sl.crop || cfg[pgm].z > 1) ? region(sl.crop, cfg[pgm].z, cfg[pgm].cx, cfg[pgm].cy) : null;
     return c ? { x: Math.round(c.x * vw), y: Math.round(c.y * vh), w: Math.max(16, Math.round(c.w * vw)), h: Math.max(16, Math.round(c.h * vh)) } : { x: 0, y: 0, w: vw, h: vh };
   };
 
@@ -318,12 +319,17 @@
     const va = vw / vh, ba = r.width / r.height;
     return va > ba ? { x: 0, y: (1 - ba / va) / 2, w: 1, h: ba / va } : { x: (1 - va / ba) / 2, y: 0, w: va / ba, h: 1 };
   };
+  function setWinZoom(id, z) {
+    const c = cfg[id]; c.z = Math.min(6, Math.max(1, z)); if (c.z === 1) { c.cx = c.cy = 0.5; }
+    if (id === pgm) { sst.prev = null; sendNow = true; } renderStudio();
+  }
   function buildStudio() {
-    const slot = (id) => `<div class="slot" data-s="${id}"><div class="shead"><b>${id}</b><span class="stag" data-k="tag"></span><span class="grow"></span><span class="muted" data-k="aud"></span></div>
-      <div class="vwrap" data-k="wrap"><video muted playsinline></video><div class="cropbox" data-k="box" hidden></div><div class="empty" data-k="empty">No source</div></div>
-      <div class="row"><label class="num">Shape <select data-k="ratio" aria-label="Window shape"><option value="16:9">16:9</option><option value="16:10">16:10</option><option value="4:3">4:3</option><option value="21:9">21:9</option><option value="source">Like source</option></select></label><label class="num">Quality <select data-k="qual" aria-label="Window quality"><option value="low">Low</option><option value="mid">Medium</option><option value="high">High</option><option value="k2">2K</option></select></label><span class="grow"></span><div class="zoom" role="group" aria-label="Zoom"><button class="key sm" data-k="zout" type="button" aria-label="Zoom out">−</button><button class="key sm" data-k="zreset" type="button" title="Reset zoom">100%</button><button class="key sm" data-k="zin" type="button" aria-label="Zoom in">+</button></div></div>
-      <div class="row"><button class="key sm" data-k="pick" type="button">Pick source</button><select data-k="item" aria-label="Playlist item for this slot"></select><button class="key sm" data-k="crop" type="button">Crop</button><button class="key sm" data-k="uncrop" type="button">Reset crop</button><button class="key sm danger" data-k="stop" type="button">Stop</button></div></div>`;
-    const el = h(`<div class="deck stu"><div class="slots">${slot('A')}${slot('B')}</div>
+    const slot = (id) => `<div class="slot" data-s="${id}"><div class="shead"><b>${id}</b><span class="stag" data-k="tag"></span><span class="grow"></span><span class="muted" data-k="aud"></span><button class="key sm snd" data-k="snd" type="button" hidden></button><button class="key sm ghost" data-k="gear" type="button" aria-label="Window settings" title="Shape, quality and zoom"><svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M19.4 13a7.9 7.9 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.6 7.6 0 0 0-1.7-1L15 3h-4l-.4 2.9c-.6.2-1.2.6-1.7 1l-2.5-1-2 3.5L6.6 11a7.9 7.9 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.8 1.7 1L11 21h4l.4-2.9c.6-.2 1.2-.6 1.7-1l2.5 1 2-3.5L19.4 13zM13 15.5A3.5 3.5 0 1 1 13 8.5a3.5 3.5 0 0 1 0 7z"/></svg>Settings</button></div>
+      <div class="vwrap" data-k="wrap"><video muted playsinline></video><div class="cropbox" data-k="box" hidden></div><div class="empty" data-k="empty">Choose a source</div></div>
+      <div class="sset" data-k="set" hidden><div class="row"><label class="num">Shape <select data-k="ratio" aria-label="Window shape"><option value="16:9">16:9</option><option value="16:10">16:10</option><option value="4:3">4:3</option><option value="21:9">21:9</option><option value="source">Like source</option></select></label><label class="num">Quality <select data-k="qual" aria-label="Window quality"><option value="low">Low</option><option value="mid">Medium</option><option value="high">High</option><option value="k2">2K</option></select></label></div>
+      <div class="row zrow" data-k="zrow"><span class="lbl">Zoom</span><button class="key sm" data-k="wzo" type="button" aria-label="Zoom out">−</button><input type="range" class="grow" min="1" max="6" step="0.05" value="1" data-k="wz" aria-label="Zoom"><button class="key sm" data-k="wzi" type="button" aria-label="Zoom in">+</button><span class="mono val" data-k="wzv">1.00×</span><button class="key sm" data-k="wzr" type="button">Reset</button></div></div>
+      <div class="row"><button class="key sm primary src" data-k="src" type="button">Choose source</button><button class="key sm" data-k="crop" type="button">Crop</button><button class="key sm" data-k="uncrop" type="button">Reset crop</button><button class="key sm danger" data-k="stop" type="button">Clear</button></div></div>`;
+    const el = h(`<div class="deck stu"><div class="hint1" data-k="hint"><p><b>How it works.</b> Choose a source for each window, select a window, then press Take to program. In the playlist, Take asks Program or Preview; Shift+click sends to Program and Ctrl+click to Preview.</p><button class="key sm" data-k="hintok" type="button">Got it</button></div><div class="slots">${slot('A')}${slot('B')}</div>
       <div class="row selbar"><span class="lbl">Controls for</span><div class="seg" role="group" aria-label="Selected window"><button type="button" data-k="selA">A</button><button type="button" data-k="selB">B</button></div><span class="muted" data-k="selrole"></span></div>
       <div class="row"><button class="key primary" data-k="take" type="button">Take to program</button>
         <select data-k="fx" aria-label="Transition"><option value="cut">Cut</option><option value="fade" selected>Fade</option></select>
@@ -331,16 +337,22 @@
         <button class="tog" data-k="freeze" type="button">Freeze</button>
         </div>
       <p class="muted" data-k="stat" style="margin:0;font-size:12.5px"></p></div>`);
+    if (localStorage.getItem('lb_hint')) el.querySelector('[data-k="hint"]').hidden = true;
     el.addEventListener('click', (e) => {
       const k = e.target.closest('[data-k]')?.dataset.k, id = e.target.closest('.slot')?.dataset.s;
       if (id && selSlot !== id) { selSlot = id; renderStudio(); } else if (k === 'selA' || k === 'selB') { selSlot = k[3]; renderStudio(); }
-      if (k === 'pick') pickSource(id); else if (k === 'stop') { if (sel[id]) { sel[id] = null; renderStudio(); } else dropSource(id, true); }
+      if (k === 'hintok') { try { localStorage.setItem('lb_hint', '1'); } catch (x) { /* private mode */ } el.querySelector('[data-k="hint"]').hidden = true; }
+      else if (k === 'src') chooseSource(e.target.closest('[data-k="src"]'), id);
+      else if (k === 'gear') { cfg[id].open = !cfg[id].open; renderStudio(); }
+      else if (k === 'snd') { cfg[id].mute = !cfg[id].mute; renderStudio(); }
+      else if (k === 'stop') { if (sel[id]) { sel[id] = null; renderStudio(); } else dropSource(id, true); }
       else if (k === 'crop') { cropping = cropping === id ? null : id; renderStudio(); }
       else if (k === 'uncrop') { if (slots[id]) { slots[id].crop = null; if (id === pgm) { sst.prev = null; sendNow = true; } } cropping = null; renderStudio(); }
-      else if (k === 'zin' || k === 'zout' || k === 'zreset') { const c = cfg[id], i = ZSTEPS.indexOf(c.z); c.z = k === 'zreset' ? 1 : ZSTEPS[Math.max(0, Math.min(ZSTEPS.length - 1, (i < 0 ? 0 : i) + (k === 'zin' ? 1 : -1)))]; if (id === pgm) { sst.prev = null; sendNow = true; } renderStudio(); }
+      else if (k === 'wzo') setWinZoom(id, cfg[id].z / 1.25); else if (k === 'wzi') setWinZoom(id, cfg[id].z * 1.25); else if (k === 'wzr') setWinZoom(id, 1);
       else if (k === 'take') takeStudio(selSlot);
       else if (k === 'freeze') { frozen = !frozen; if (!frozen) sendNow = true; renderStudio(); }
     });
+    el.addEventListener('input', (e) => { if (e.target.dataset.k === 'wz') setWinZoom(e.target.closest('.slot').dataset.s, +e.target.value); });
     el.addEventListener('change', (e) => {
       const kk = e.target.dataset.k, sid = e.target.closest('.slot')?.dataset.s;
       if ((kk === 'ratio' || kk === 'qual') && sid) { cfg[sid][kk === 'ratio' ? 'ratio' : 'q'] = e.target.value; if (sid === pgm) { sst.prev = null; sendNow = true; } renderStudio(); return; }
@@ -354,6 +366,15 @@
       const id = w.closest('.slot').dataset.s; let a = null;
       const pt = (e) => { const r = w.getBoundingClientRect(), f = fit(w, slots[id]); return { x: Math.min(1, Math.max(0, ((e.clientX - r.left) / r.width - f.x) / f.w)), y: Math.min(1, Math.max(0, ((e.clientY - r.top) / r.height - f.y) / f.h)) }; };
       const draw = (b) => { const bx = w.querySelector('[data-k="box"]'), f = fit(w, slots[id]); bx.hidden = false; Object.assign(bx.style, { left: (f.x + b.x * f.w) * 100 + '%', top: (f.y + b.y * f.h) * 100 + '%', width: b.w * f.w * 100 + '%', height: b.h * f.h * 100 + '%' }); };
+      let pn = null;
+      w.addEventListener('pointerdown', (e) => { if (cropping !== id && slots[id] && cfg[id].z > 1) { pn = { x: e.clientX, y: e.clientY, cx: cfg[id].cx, cy: cfg[id].cy }; w.setPointerCapture(e.pointerId); return; } });
+      w.addEventListener('pointermove', (e) => {
+        if (!pn) return; const r = w.getBoundingClientRect(), f = fit(w, slots[id]), c = cfg[id], b = slots[id].crop || { w: 1, h: 1 }, z = c.z;
+        const rx = b.w * (1 - 1 / z), ry = b.h * (1 - 1 / z);
+        if (rx > 0) c.cx = Math.min(1, Math.max(0, pn.cx + ((e.clientX - pn.x) / (r.width * f.w)) / rx)); if (ry > 0) c.cy = Math.min(1, Math.max(0, pn.cy + ((e.clientY - pn.y) / (r.height * f.h)) / ry));
+        if (id === pgm) { sst.prev = null; sendNow = true; } renderStudio();
+      });
+      const endPan = () => { pn = null; }; w.addEventListener('pointerup', endPan); w.addEventListener('pointercancel', endPan);
       w.addEventListener('pointerdown', (e) => { if (cropping !== id || !slots[id]) return; a = pt(e); w.setPointerCapture(e.pointerId); draw({ x: a.x, y: a.y, w: 0, h: 0 }); });
       w.addEventListener('pointermove', (e) => { if (!a) return; const p = pt(e); draw({ x: Math.min(a.x, p.x), y: Math.min(a.y, p.y), w: Math.abs(p.x - a.x), h: Math.abs(p.y - a.y) }); });
       w.addEventListener('pointerup', (e) => {
@@ -372,17 +393,19 @@
       { const c = cfg[id], rr = c.ratio === 'source' ? (sl ? dimsOf(sl) : [16, 9]) : null; q('wrap').style.aspectRatio = rr ? (rr[0] || 16) + ' / ' + (rr[1] || 9) : c.ratio.replace(':', ' / ');
         if (document.activeElement !== q('ratio')) q('ratio').value = c.ratio; if (document.activeElement !== q('qual')) q('qual').value = c.q; }
       q('tag').textContent = on ? 'PROGRAM' : 'PREVIEW'; q('tag').className = 'stag ' + (on ? 'pgm' : 'pvw');
-      const si = sel[id] && items.get(sel[id]), ib = q('item'), want = ['<option value="">Playlist item…</option>', ...order.map((i) => items.get(i)).filter((it) => it && it.type !== 'screen').map((it) => `<option value="${esc(it.id)}">${esc(it.name)}</option>`)].join('');
-      if (ib._h !== want && document.activeElement !== ib) { ib._h = want; ib.innerHTML = want; } ib.value = si ? si.id : '';
+      const si = sel[id] && items.get(sel[id]);
       if (sel[id] && !si) sel[id] = null;
-      q('empty').hidden = !!sl; q('stop').disabled = !sl && !si; if (si) { q('empty').hidden = false; q('empty').style.cssText = 'background-size:contain;background-repeat:no-repeat;background-position:center'; thumbFor(si, q('empty')); } else if (!sl) { q('empty').textContent = 'No source'; q('empty').style.cssText = ''; }
+      q('empty').hidden = !!sl; q('stop').disabled = !sl && !si; if (si) { q('empty').hidden = false; q('empty').style.cssText = 'background-size:contain;background-repeat:no-repeat;background-position:center'; thumbFor(si, q('empty')); } else if (!sl) { q('empty').textContent = 'Choose a source'; q('empty').style.cssText = ''; }
       
       q('crop').disabled = !sl; box.classList.toggle('sel', id === selSlot); q('uncrop').disabled = !sl || !sl.crop;
       q('crop').classList.toggle('on', cropping === id); q('wrap').classList.toggle('cropping', cropping === id);
-      q('pick').textContent = sl ? 'Change source' : 'Pick source';
-      q('aud').textContent = sl ? (sl.audio ? 'sound on' : 'no sound') : si ? si.type : '';
-      const zz = cfg[id].z, b = q('box'); q('zreset').textContent = Math.round(zz * 100) + '%'; q('zout').disabled = q('zreset').disabled = !sl || zz <= 1; q('zin').disabled = !sl || zz >= ZSTEPS[ZSTEPS.length - 1];
-      if (sl && (sl.crop || zz > 1)) { const f = fit(q('wrap'), sl), g = region(sl.crop, zz); b.hidden = false; Object.assign(b.style, { left: (f.x + g.x * f.w) * 100 + '%', top: (f.y + g.y * f.h) * 100 + '%', width: g.w * f.w * 100 + '%', height: g.h * f.h * 100 + '%' }); } else b.hidden = true;
+      q('src').textContent = (sl ? 'Screen' : si ? si.name : 'Choose source') + ' \u25BE'; q('src').classList.toggle('primary', !sl && !si);
+      q('set').hidden = !cfg[id].open; q('gear').classList.toggle('on', !!cfg[id].open);
+      const snd = q('snd'); snd.hidden = !(sl && sl.audio); snd.innerHTML = (cfg[id].mute ? ICON_OFF : ICON_ON) + (cfg[id].mute ? 'Muted' : 'Sound'); snd.classList.toggle('on', !cfg[id].mute); snd.title = cfg[id].mute ? 'Screen sound is muted for this window. Click to turn it on.' : 'Screen sound is on. Click to mute this window.';
+      q('aud').textContent = sl ? (sl.audio ? '' : 'No sound') : si ? si.type : '';
+      const zz = cfg[id].z, b = q('box'), wz = q('wz'); if (document.activeElement !== wz) wz.value = zz; q('wzv').textContent = zz.toFixed(2) + '\u00d7'; wz.disabled = q('wzi').disabled = !sl; q('wzo').disabled = q('wzr').disabled = !sl || zz <= 1;
+      box.classList.toggle('zoomed', !!sl && zz > 1);
+      if (sl && (sl.crop || zz > 1)) { const f = fit(q('wrap'), sl), g = region(sl.crop, zz, cfg[id].cx, cfg[id].cy); b.hidden = false; Object.assign(b.style, { left: (f.x + g.x * f.w) * 100 + '%', top: (f.y + g.y * f.h) * 100 + '%', width: g.w * f.w * 100 + '%', height: g.h * f.h * 100 + '%' }); } else b.hidden = true;
     }
     const f = studio.querySelector('[data-k="freeze"]'); f.classList.toggle('on', frozen); f.textContent = frozen ? 'Frozen' : 'Freeze';
     const S_ = (k) => studio.querySelector(`[data-k="${k}"]`), isP = selSlot === pgm;
@@ -438,7 +461,7 @@
   }
 
   function sendAudio(id, f32, rate) {
-    if (id !== pgm || !screenOnAir() || S.smute || S.amute || !wsOpen() || ws.bufferedAmount > 400000) return;
+    if (cfg[id].mute || id !== pgm || !screenOnAir() || S.smute || S.amute || !wsOpen() || ws.bufferedAmount > 400000) return;
     let d = f32;
     if (rate !== 24000) { const n = Math.floor(f32.length * 24000 / rate); d = new Float32Array(n); for (let i = 0; i < n; i++) { const p = i * rate / 24000, a = Math.floor(p), b = Math.min(f32.length - 1, a + 1), t = p - a; d[i] = f32[a] * (1 - t) + f32[b] * t; } }
     const out = new Uint8Array(1 + d.length * 2), dv = new DataView(out.buffer); out[0] = 0xA1;
@@ -465,6 +488,22 @@
     m.querySelector('button:not([disabled])')?.focus();
   }
   // playlist item -> the current program slot (goes on air) or the current preview slot (stays off air)
+  function chooseSource(anchor, id) {
+    document.querySelectorAll('.destmenu').forEach((m) => m.remove());
+    const list = order.map((i) => items.get(i)).filter((it) => it && it.type !== 'screen');
+    const m = h(`<div class="destmenu srcmenu" role="menu"><button class="key sm primary" data-i="" type="button">Share a screen or window\u2026</button>${list.length ? '<span class="hd">Or choose from the playlist</span>' : '<span class="hd">Add items to the playlist to choose them here.</span>'}<div class="srclist">${list.map((it) => `<button class="key sm" data-i="${esc(it.id)}" type="button"><span class="chip" data-t="${it.type}">${it.type}</span><span class="nm">${esc(it.name)}</span></button>`).join('')}</div></div>`);
+    document.body.append(m);
+    const r = anchor.getBoundingClientRect();
+    m.style.top = Math.max(8, Math.min(window.innerHeight - m.offsetHeight - 8, r.bottom + 6)) + 'px'; m.style.left = Math.max(8, Math.min(window.innerWidth - m.offsetWidth - 8, r.left)) + 'px';
+    const close = () => { m.remove(); document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', esc, true); };
+    const away = (e) => { if (!m.contains(e.target)) close(); }, esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    m.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-i]'); if (!b) return; close();
+      if (b.dataset.i === '') return pickSource(id);
+      dropSource(id, false); sel[id] = b.dataset.i; if (id === pgm && S && S.live) act('item', { id: b.dataset.i }); renderStudio();
+    });
+    document.addEventListener('pointerdown', away, true); document.addEventListener('keydown', esc, true); m.querySelector('button')?.focus();
+  }
   function takeItemTo(id, where) {
     const it = items.get(id); if (!it) return;
     const slot = where === 'pgm' ? pgm : pgm === 'A' ? 'B' : 'A';
