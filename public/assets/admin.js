@@ -495,14 +495,14 @@
     document.body.append(m);
     const r = anchor.getBoundingClientRect();
     m.style.top = Math.max(8, Math.min(window.innerHeight - m.offsetHeight - 8, r.bottom + 6)) + 'px'; m.style.left = Math.max(8, Math.min(window.innerWidth - m.offsetWidth - 8, r.left)) + 'px';
-    const close = () => { m.remove(); document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', esc, true); };
-    const away = (e) => { if (!m.contains(e.target)) close(); }, esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    const close = () => { m.remove(); document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', onKey, true); };
+    const away = (e) => { if (!m.contains(e.target)) close(); }, onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
     m.addEventListener('click', (e) => {
       const b = e.target.closest('[data-i]'); if (!b) return; close();
       if (b.dataset.i === '') return pickSource(id);
       dropSource(id, false); sel[id] = b.dataset.i; if (id === pgm && S && S.live) act('item', { id: b.dataset.i }); renderStudio();
     });
-    document.addEventListener('pointerdown', away, true); document.addEventListener('keydown', esc, true); m.querySelector('button')?.focus();
+    document.addEventListener('pointerdown', away, true); document.addEventListener('keydown', onKey, true); m.querySelector('button')?.focus();
   }
   function takeItemTo(id, where) {
     const it = items.get(id); if (!it) return;
