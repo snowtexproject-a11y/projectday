@@ -285,7 +285,7 @@
   const WORKLET = "class P extends AudioWorkletProcessor{constructor(){super();this.b=[];this.n=0;this.need=Math.round(sampleRate*0.2)}process(i){const c=i[0]&&i[0][0];if(c){this.b.push(new Float32Array(c));this.n+=c.length;if(this.n>=this.need){const o=new Float32Array(this.n);let k=0;for(const x of this.b){o.set(x,k);k+=x.length}this.b=[];this.n=0;this.port.postMessage(o,[o.buffer])}}return true}}registerProcessor('lb-cap',P)";
   const slots = { A: null, B: null }, sst = { minInt: 83, adapt: 1, ok: 0, prev: null, busy: false, lastSend: 0, sharpAt: 0, sent: [], loop: 0, statAt: 0 };
   const sel = { A: null, B: null }; // playlist item chosen for a slot instead of a screen source
-  let studio = null, mixerUI = null, pgm = 'A', frozen = false, sendNow = true, airWas = false, cropping = null;
+  let studio = null, mixerUI = null, selSlot = 'B', pgm = 'A', frozen = false, sendNow = true, airWas = false, cropping = null;
   const cv = document.createElement('canvas'), cg = cv.getContext('2d'), sm = document.createElement('canvas'), smg = sm.getContext('2d', { willReadFrequently: true });
   sm.width = 64; sm.height = 36;
   const screenOnAir = () => { const it = S && S.live && S.itemId ? items.get(S.itemId) : null; return !!(it && it.type === 'screen'); };
@@ -306,11 +306,12 @@
   };
 
   function buildStudio() {
-    const slot = (id) => `<div class="slot" data-s="${id}"><div class="shead"><b>${id}</b><span class="stag" data-k="tag"></span><span class="grow"></span><span class="muted" data-k="aud"></span><button class="key sm primary" data-k="takeit" type="button">Take this</button></div>
+    const slot = (id) => `<div class="slot" data-s="${id}"><div class="shead"><b>${id}</b><span class="stag" data-k="tag"></span><span class="grow"></span><span class="muted" data-k="aud"></span></div>
       <div class="vwrap" data-k="wrap"><video muted playsinline></video><div class="cropbox" data-k="box" hidden></div><div class="empty" data-k="empty">No source</div></div>
       <div class="row"><button class="key sm" data-k="pick" type="button">Pick source</button><select data-k="item" aria-label="Playlist item for this slot"></select><button class="key sm" data-k="crop" type="button">Crop</button><button class="key sm" data-k="uncrop" type="button">Reset crop</button><button class="key sm danger" data-k="stop" type="button">Stop</button></div></div>`;
     const el = h(`<div class="deck stu"><div class="slots">${slot('A')}${slot('B')}</div>
-      <div class="row"><button class="key primary" data-k="take" type="button">TAKE</button>
+      <div class="row selbar"><span class="lbl">Controls for</span><div class="seg" role="group" aria-label="Selected window"><button type="button" data-k="selA">A</button><button type="button" data-k="selB">B</button></div><span class="muted" data-k="selrole"></span></div>
+      <div class="row"><button class="key primary" data-k="take" type="button">Take to program</button>
         <select data-k="fx" aria-label="Transition"><option value="cut">Cut</option><option value="fade" selected>Fade</option></select>
         <label class="num"><input data-k="ms" type="number" min="100" max="3000" step="100" value="500" aria-label="Fade milliseconds"> ms</label>
         <button class="tog" data-k="freeze" type="button">Freeze</button>
@@ -318,11 +319,11 @@
       <p class="muted" data-k="stat" style="margin:0;font-size:12.5px"></p></div>`);
     el.addEventListener('click', (e) => {
       const k = e.target.closest('[data-k]')?.dataset.k, id = e.target.closest('.slot')?.dataset.s;
+      if (id && selSlot !== id) { selSlot = id; renderStudio(); } else if (k === 'selA' || k === 'selB') { selSlot = k[3]; renderStudio(); }
       if (k === 'pick') pickSource(id); else if (k === 'stop') { if (sel[id]) { sel[id] = null; renderStudio(); } else dropSource(id, true); }
       else if (k === 'crop') { cropping = cropping === id ? null : id; renderStudio(); }
       else if (k === 'uncrop') { if (slots[id]) { slots[id].crop = null; if (id === pgm) { sst.prev = null; sendNow = true; } } cropping = null; renderStudio(); }
-      else if (k === 'take') takeStudio();
-      else if (k === 'takeit') { const on = id === pgm; chooseDest(e.target.closest('[data-k="takeit"]'), { off: on ? { pgm: 'This slot is already the program.' } : { pvw: 'This slot is already the preview.' }, pgm: () => takeSlotTo(id, 'pgm'), pvw: () => takeSlotTo(id, 'pvw') }); }
+      else if (k === 'take') takeStudio(selSlot);
       else if (k === 'freeze') { frozen = !frozen; if (!frozen) sendNow = true; renderStudio(); }
     });
     el.addEventListener('change', (e) => {
@@ -356,16 +357,19 @@
       if (ib._h !== want && document.activeElement !== ib) { ib._h = want; ib.innerHTML = want; } ib.value = si ? si.id : '';
       if (sel[id] && !si) sel[id] = null;
       q('empty').hidden = !!sl; q('stop').disabled = !sl && !si; if (si) { q('empty').hidden = false; q('empty').style.cssText = 'background-size:contain;background-repeat:no-repeat;background-position:center'; thumbFor(si, q('empty')); } else if (!sl) { q('empty').textContent = 'No source'; q('empty').style.cssText = ''; }
-      q('takeit').disabled = !sl && !si;
-      q('crop').hidden = q('uncrop').hidden = !!si; q('wrap').style.aspectRatio = si ? '16 / 9' : q('wrap').style.aspectRatio;
-      q('crop').disabled = !sl; q('uncrop').disabled = !sl || !sl.crop;
+      q('wrap').style.aspectRatio = si ? '16 / 9' : q('wrap').style.aspectRatio;
+      q('crop').disabled = !sl; box.classList.toggle('sel', id === selSlot); q('uncrop').disabled = !sl || !sl.crop;
       q('crop').classList.toggle('on', cropping === id); q('wrap').classList.toggle('cropping', cropping === id);
       q('pick').textContent = sl ? 'Change source' : 'Pick source';
       q('aud').textContent = sl ? (sl.audio ? 'sound on' : 'no sound') : si ? si.type : '';
       const b = q('box'); if (sl && sl.crop) { b.hidden = false; Object.assign(b.style, { left: sl.crop.x * 100 + '%', top: sl.crop.y * 100 + '%', width: sl.crop.w * 100 + '%', height: sl.crop.h * 100 + '%' }); } else b.hidden = true;
     }
     const f = studio.querySelector('[data-k="freeze"]'); f.classList.toggle('on', frozen); f.textContent = frozen ? 'Frozen' : 'Freeze';
-    const nx = pgm === 'A' ? 'B' : 'A'; studio.querySelector('[data-k="take"]').disabled = !slots[nx] && !sel[nx];
+    const S_ = (k) => studio.querySelector(`[data-k="${k}"]`), isP = selSlot === pgm;
+    S_('selA').classList.toggle('on', selSlot === 'A'); S_('selB').classList.toggle('on', selSlot === 'B');
+    S_('selrole').textContent = isP ? 'Program: on air' : 'Preview: not on air yet';
+    S_('take').disabled = isP || (!slots[selSlot] && !sel[selSlot]); S_('fx').disabled = S_('ms').disabled = isP;
+    S_('freeze').disabled = S_('q').disabled = !isP;
   }
 
   function updateStats() {
@@ -452,11 +456,6 @@
     dropSource(slot, false); sel[slot] = id; renderStudio();
     if (where === 'pgm') act('item', { id }); else toast(`"${it.name}" is in the preview slot.`, 'ok');
   }
-  function takeSlotTo(id, where) {
-    if (where === 'pgm') return takeStudio(id);
-    if (id === pgm) return toast('That slot is the program. Take the other slot to move it to preview.', 'bad');
-    toast('Already in the preview slot.', 'ok');
-  }
 
   function takeStudio(target) {
     const next = target || (pgm === 'A' ? 'B' : 'A'); if (!slots[next] && !sel[next]) return toast('Pick a source or item for the preview slot first.', 'bad');
@@ -464,7 +463,7 @@
     if (!sel[next] && !scr) return toast('Add a Screen item to the playlist first.', 'bad');
     const fx = studio.querySelector('[data-k="fx"]').value, ms = clamp(+studio.querySelector('[data-k="ms"]').value || 0, 0, 3000);
     const wasScr = screenOnAir(), same = next === pgm;
-    pgm = next; sst.prev = null; sendNow = true; frozen = false;
+    pgm = next; selSlot = next === 'A' ? 'B' : 'A'; sst.prev = null; sendNow = true; frozen = false;
     if (S && S.live) { if (sel[next]) { act('item', { id: sel[next] }); renderStudio(); return; } if (!wasScr) act('item', { id: scr.id }); }
     if (wasScr && !same && wsOpen() && fx === 'fade' && ms > 0) ws.send(JSON.stringify({ t: 'sfx', ms }));
     renderStudio();
