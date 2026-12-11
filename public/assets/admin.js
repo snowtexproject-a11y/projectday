@@ -283,7 +283,8 @@
   const SHARE_Q = { low: [1280, 0.75], mid: [1600, 0.8], high: [1920, 0.85], k2: [2560, 0.85] }; // [width of a sharp frame, its quality]
   const FRAME_MAX = 960000; // stays under the 1 MiB WebSocket message limit
   const WORKLET = "class P extends AudioWorkletProcessor{constructor(){super();this.b=[];this.n=0;this.need=Math.round(sampleRate*0.2)}process(i){const c=i[0]&&i[0][0];if(c){this.b.push(new Float32Array(c));this.n+=c.length;if(this.n>=this.need){const o=new Float32Array(this.n);let k=0;for(const x of this.b){o.set(x,k);k+=x.length}this.b=[];this.n=0;this.port.postMessage(o,[o.buffer])}}return true}}registerProcessor('lb-cap',P)";
-  const slots = { A: null, B: null }, sst = { minInt: 125, adapt: 1, ok: 0, prev: null, busy: false, lastSend: 0, sharpAt: 0, sent: [], loop: 0, statAt: 0 };
+  const slots = { A: null, B: null }, sst = { minInt: 83, adapt: 1, ok: 0, prev: null, busy: false, lastSend: 0, sharpAt: 0, sent: [], loop: 0, statAt: 0 };
+  const sel = { A: null, B: null }; // playlist item chosen for a slot instead of a screen source
   let studio = null, mixerUI = null, pgm = 'A', frozen = false, sendNow = true, airWas = false, cropping = null;
   const cv = document.createElement('canvas'), cg = cv.getContext('2d'), sm = document.createElement('canvas'), smg = sm.getContext('2d', { willReadFrequently: true });
   sm.width = 64; sm.height = 36;
@@ -307,7 +308,7 @@
   function buildStudio() {
     const slot = (id) => `<div class="slot" data-s="${id}"><div class="shead"><b>${id}</b><span class="stag" data-k="tag"></span><span class="grow"></span><span class="muted" data-k="aud"></span></div>
       <div class="vwrap" data-k="wrap"><video muted playsinline></video><div class="cropbox" data-k="box" hidden></div><div class="empty" data-k="empty">No source</div></div>
-      <div class="row"><button class="key sm" data-k="pick" type="button">Pick source</button><button class="key sm" data-k="crop" type="button">Crop</button><button class="key sm" data-k="uncrop" type="button">Reset crop</button><button class="key sm danger" data-k="stop" type="button">Stop</button></div></div>`;
+      <div class="row"><button class="key sm" data-k="pick" type="button">Pick source</button><select data-k="item" aria-label="Playlist item for this slot"></select><button class="key sm" data-k="crop" type="button">Crop</button><button class="key sm" data-k="uncrop" type="button">Reset crop</button><button class="key sm danger" data-k="stop" type="button">Stop</button></div></div>`;
     const el = h(`<div class="deck stu"><div class="slots">${slot('A')}${slot('B')}</div>
       <div class="row"><button class="key primary" data-k="take" type="button">TAKE</button>
         <select data-k="fx" aria-label="Transition"><option value="cut">Cut</option><option value="fade" selected>Fade</option></select>
@@ -317,11 +318,18 @@
       <p class="muted" data-k="stat" style="margin:0;font-size:12.5px"></p></div>`);
     el.addEventListener('click', (e) => {
       const k = e.target.closest('[data-k]')?.dataset.k, id = e.target.closest('.slot')?.dataset.s;
-      if (k === 'pick') pickSource(id); else if (k === 'stop') dropSource(id, true);
+      if (k === 'pick') pickSource(id); else if (k === 'stop') { if (sel[id]) { sel[id] = null; renderStudio(); } else dropSource(id, true); }
       else if (k === 'crop') { cropping = cropping === id ? null : id; renderStudio(); }
       else if (k === 'uncrop') { if (slots[id]) { slots[id].crop = null; if (id === pgm) { sst.prev = null; sendNow = true; } } cropping = null; renderStudio(); }
       else if (k === 'take') takeStudio();
       else if (k === 'freeze') { frozen = !frozen; if (!frozen) sendNow = true; renderStudio(); }
+    });
+    el.addEventListener('change', (e) => {
+      if (e.target.dataset.k !== 'item') return;
+      const id = e.target.closest('.slot').dataset.s, v = e.target.value; if (!v) return;
+      dropSource(id, false); sel[id] = v;
+      if (id === pgm && S && S.live) act('item', { id: v });
+      renderStudio();
     });
     for (const w of el.querySelectorAll('[data-k="wrap"]')) {
       const id = w.closest('.slot').dataset.s; let a = null;
@@ -343,28 +351,32 @@
     for (const id of ['A', 'B']) {
       const sl = slots[id], box = studio.querySelector(`[data-s="${id}"]`), q = (k) => box.querySelector(`[data-k="${k}"]`), on = id === pgm;
       q('tag').textContent = on ? 'PROGRAM' : 'PREVIEW'; q('tag').className = 'stag ' + (on ? 'pgm' : 'pvw');
-      q('empty').hidden = !!sl; q('stop').disabled = !sl; q('crop').disabled = !sl; q('uncrop').disabled = !sl || !sl.crop;
+      const si = sel[id] && items.get(sel[id]), ib = q('item'), want = ['<option value="">Playlist item…</option>', ...order.map((i) => items.get(i)).filter((it) => it && it.type !== 'screen').map((it) => `<option value="${esc(it.id)}">${esc(it.name)}</option>`)].join('');
+      if (ib._h !== want && document.activeElement !== ib) { ib._h = want; ib.innerHTML = want; } ib.value = si ? si.id : '';
+      if (sel[id] && !si) sel[id] = null;
+      q('empty').hidden = !!sl; q('stop').disabled = !sl && !si; if (si) { q('empty').hidden = false; thumbFor(si, q('empty')); q('empty').style.cssText = 'background-size:contain;background-repeat:no-repeat;background-position:center'; } else if (!sl) { q('empty').textContent = 'No source'; q('empty').style.backgroundImage = ''; }
+      q('crop').disabled = !sl; q('uncrop').disabled = !sl || !sl.crop;
       q('crop').classList.toggle('on', cropping === id); q('wrap').classList.toggle('cropping', cropping === id);
       q('pick').textContent = sl ? 'Change source' : 'Pick source';
-      q('aud').textContent = sl ? (sl.audio ? 'sound on' : 'no sound') : '';
+      q('aud').textContent = sl ? (sl.audio ? 'sound on' : 'no sound') : si ? si.type : '';
       const b = q('box'); if (sl && sl.crop) { b.hidden = false; Object.assign(b.style, { left: sl.crop.x * 100 + '%', top: sl.crop.y * 100 + '%', width: sl.crop.w * 100 + '%', height: sl.crop.h * 100 + '%' }); } else b.hidden = true;
     }
     const f = studio.querySelector('[data-k="freeze"]'); f.classList.toggle('on', frozen); f.textContent = frozen ? 'Frozen' : 'Freeze';
-    studio.querySelector('[data-k="take"]').disabled = !slots[pgm === 'A' ? 'B' : 'A'];
+    const nx = pgm === 'A' ? 'B' : 'A'; studio.querySelector('[data-k="take"]').disabled = !slots[nx] && !sel[nx];
   }
 
   function updateStats() {
     const now = Date.now(); if (!studio || now - sst.statAt < 500) return; sst.statAt = now;
     sst.sent = sst.sent.filter((s) => now - s[0] < 3000);
     const fps = sst.sent.length / 3, kb = sst.sent.reduce((a, s) => a + s[1], 0) / 3 / 1024, air = screenOnAir();
-    studio.querySelector('[data-k="stat"]').textContent = !slots[pgm] ? 'Pick a source for the program slot.' : !air ? 'Not on air. Frames are sent only while a Screen item is live, so you can prepare both slots now.'
+    studio.querySelector('[data-k="stat"]').textContent = sel[pgm] ? 'Program slot shows a playlist item. Screen frames are not sent.' : !slots[pgm] ? 'Pick a source for the program slot.' : !air ? 'Not on air. Frames are sent only while a Screen item is live, so you can prepare both slots now.'
       : frozen ? 'Frozen. Viewers keep the last picture.' : `Sending ${fps.toFixed(1)} frames/s, ${kb.toFixed(0)} KB/s, detail ${Math.round(sst.adapt * 100)}%${sst.last ? `, last ${sst.last[0]}\u00d7${sst.last[1]} ${sst.last[3].toUpperCase()} ${Math.round(sst.last[2] / 1024)} KB` : ''}`;
   }
 
   async function pickSource(id) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) return toast('This browser cannot share the screen.', 'bad');
-    let stream; try { stream = await navigator.mediaDevices.getDisplayMedia({ video: { width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 10, max: 15 }, cursor: 'always' }, audio: true }); } catch (e) { return; }
-    dropSource(id, false);
+    let stream; try { stream = await navigator.mediaDevices.getDisplayMedia({ video: { width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 15, max: 20 }, cursor: 'always' }, audio: true }); } catch (e) { return; }
+    dropSource(id, false); sel[id] = null;
     const box = studio.querySelector(`[data-s="${id}"]`), vid = box.querySelector('video'), sl = { stream, vid, crop: null, audio: null };
     vid.onloadedmetadata = () => { box.querySelector('[data-k="wrap"]').style.aspectRatio = vid.videoWidth + ' / ' + vid.videoHeight; };
     vid.srcObject = stream; vid.muted = true; vid.play().catch(() => {});
@@ -408,10 +420,14 @@
   }
 
   function takeStudio() {
-    const next = pgm === 'A' ? 'B' : 'A'; if (!slots[next]) return toast('Pick a source for the preview slot first.', 'bad');
+    const next = pgm === 'A' ? 'B' : 'A'; if (!slots[next] && !sel[next]) return toast('Pick a source or item for the preview slot first.', 'bad');
+    const scr = order.map((i) => items.get(i)).find((it) => it && it.type === 'screen');
+    if (!sel[next] && !scr) return toast('Add a Screen item to the playlist first.', 'bad');
     const fx = studio.querySelector('[data-k="fx"]').value, ms = clamp(+studio.querySelector('[data-k="ms"]').value || 0, 0, 3000);
+    const wasScr = screenOnAir();
     pgm = next; sst.prev = null; sendNow = true; frozen = false;
-    if (screenOnAir() && wsOpen() && fx === 'fade' && ms > 0) ws.send(JSON.stringify({ t: 'sfx', ms }));
+    if (S && S.live) { if (sel[next]) { act('item', { id: sel[next] }); renderStudio(); return; } if (!wasScr) act('item', { id: scr.id }); }
+    if (wasScr && wsOpen() && fx === 'fade' && ms > 0) ws.send(JSON.stringify({ t: 'sfx', ms }));
     renderStudio();
   }
 
@@ -429,7 +445,7 @@
   }
   async function sendFrame(sl, r, mode) {
     const [W, Q] = SHARE_Q[studio.querySelector('[data-k="q"]').value] || SHARE_Q.k2;
-    const sc = Math.min(1, (mode === 'sharp' ? W : Math.round(Math.min(1280, W * 0.7) * sst.adapt)) / r.w);
+    const sc = Math.min(1, (mode === 'sharp' ? W : Math.round(Math.min(1024, W * 0.6) * sst.adapt)) / r.w);
     cv.width = Math.max(16, Math.round(r.w * sc)); cv.height = Math.max(16, Math.round(r.h * sc));
     cg.drawImage(srcOf(sl), r.x, r.y, r.w, r.h, 0, 0, cv.width, cv.height);
     const blob = await encode(mode === 'sharp', Q);
@@ -443,7 +459,7 @@
     const sl = slots[pgm];
     if (!air || !sl || frozen || sst.busy || !wsOpen() || !dimsOf(sl)[0]) return;
     if (ws.bufferedAmount > 300000) { sst.adapt = Math.max(0.5, sst.adapt - 0.1); sst.minInt = Math.min(500, sst.minInt + 50); sst.ok = 0; return; }
-    if (ws.bufferedAmount < 30000 && ++sst.ok > 25) { sst.ok = 0; sst.adapt = Math.min(1, sst.adapt + 0.05); sst.minInt = Math.max(125, sst.minInt - 25); }
+    if (ws.bufferedAmount < 30000 && ++sst.ok > 25) { sst.ok = 0; sst.adapt = Math.min(1, sst.adapt + 0.05); sst.minInt = Math.max(83, sst.minInt - 25); }
     const now = Date.now(), r = cropRect(sl);
     smg.drawImage(srcOf(sl), r.x, r.y, r.w, r.h, 0, 0, 64, 36);
     const d = smg.getImageData(0, 0, 64, 36).data; let diff = 0;
@@ -693,7 +709,7 @@
     if (!P) {
       P = new LBPlayer($('#pv'), { audio: false, now: srvNow, onFail: (id, msg) => toast(`Preview failed: ${msg}`, 'bad') });
       musicUI = buildMusic(); $('#music').append(musicUI.el);
-      studio = buildStudio(); $('#studio').append(studio); renderStudio(); sst.loop = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),100)'], { type: 'application/javascript' }))); sst.loop.onmessage = studioTick;
+      studio = buildStudio(); $('#studio').append(studio); renderStudio(); sst.loop = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),50)'], { type: 'application/javascript' }))); sst.loop.onmessage = studioTick;
       mixerUI = buildMixer(); $('#mixer').append(mixerUI.el);
       deck = { sync() {}, tick() {} };
     }
