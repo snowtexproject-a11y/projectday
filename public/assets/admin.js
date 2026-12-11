@@ -52,7 +52,7 @@
   LB.api = api; LB.token = () => tok;
 
   const send = (o) => { if (ws && ws.readyState === 1) { ws.send(JSON.stringify(o)); return true; } toast('Offline. Reconnecting…', 'bad'); return false; };
-  const act = (a, x = {}) => send({ t: 'act', a, ...x });
+  const act = (a, x = {}) => { if (document.body.classList.contains('monitor')) { toast('View-only account.', 'bad'); return false; } return send({ t: 'act', a, ...x }); };
   LB.send = send; LB.act = act;
   LB.patchItem = (id, patch) => { const it = items.get(id); if (it) send({ t: 'item-put', item: { ...it, ...patch } }); };
   LB.putItem = (item) => send({ t: 'item-put', item });
@@ -63,7 +63,7 @@
     const r = await fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: pw }) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || 'Login failed');
-    tok = j.token; localStorage.setItem('lb_tok', tok);
+    tok = j.token; localStorage.setItem('lb_tok', tok); localStorage.setItem('lb_role', j.role || 'admin');
   }
   function logout() {
     tok = ''; localStorage.removeItem('lb_tok');
@@ -94,6 +94,7 @@
       case 'order': order = m.ids; renderPlaylist(); renderNext(); break;
       case 'st': S = m.st; renderAll(); break;
       case 'hb': vc = m.vc; renderTop(); break;
+      case 'logclear': log = []; renderLog(); break;
       case 'log': log.push(m.e); if (log.length > 300) log.shift(); renderLog(); break;
       case 'flag': if (m.clear) delete flags[m.itemId]; else flags[m.itemId] = m; renderFlags(); renderPlaylist(); break;
       case 'settings': settings = m.settings; break;
@@ -149,8 +150,8 @@
         <div class="pmeta"><div class="pname" title="${esc(it.name)}">${esc(it.name)}</div>
         <div class="psub"><span class="chip" data-t="${it.type}">${it.type}</span><span>${timeRange(it)}</span>
         ${pgm ? '<span class="badge pgm">PGM</span>' : ''}${next ? '<span class="badge nxt">NEXT</span>' : ''}
-        <i class="st ${fl ? 'bad' : ok ? 'ok' : 'bad'}" title="${fl ? esc('Viewer problem: ' + fl.msg) : ok ? 'Source ready' : 'Source missing'}"></i></div></div>
-        <div class="pact"><button class="key sm primary" data-a="take" type="button">Take</button><button class="key sm" data-a="edit" type="button">Edit</button></div>`;
+        <i class="st ${fl ? 'bad' : ok ? 'ok' : 'bad'}" title="${fl ? esc('Viewer problem: ' + fl.msg) : ok ? 'Source ready' : 'Source missing'}"></i></div>${it.note ? `<div class="pnote" title="${esc(it.note)}">${esc(it.note)}</div>` : ''}</div>
+        <div class="pact"><button class="key sm primary" data-a="take" type="button" title="Click to choose. Shift+click: Program. Ctrl+click: Preview.">Take</button><button class="key sm" data-a="edit" type="button">Edit</button></div>`;
       ul.append(li);
     });
     renderNext();
@@ -159,7 +160,8 @@
   $('#plist').addEventListener('click', (e) => {
     const b = e.target.closest('[data-a]'); if (!b) return;
     const id = b.closest('.pli').dataset.id;
-    if (b.dataset.a === 'take') chooseDest(b, { pgm: () => takeItemTo(id, 'pgm'), pvw: () => takeItemTo(id, 'pvw') }); else LB.openEditor(id);
+    if (b.dataset.a === 'take' && (e.shiftKey || e.ctrlKey || e.metaKey)) takeItemTo(id, e.shiftKey ? 'pgm' : 'pvw');
+    else if (b.dataset.a === 'take') chooseDest(b, { pgm: () => takeItemTo(id, 'pgm'), pvw: () => takeItemTo(id, 'pvw') }); else LB.openEditor(id);
   });
   $('#plist').addEventListener('dragstart', (e) => {
     const g = e.target.closest('.grip'); if (!g) return;
@@ -188,7 +190,7 @@
   }
   function renderNext() {
     const n = nextItem(), el = $('#nextUp'); if (!S) return;
-    el.innerHTML = `<div class="thumb"></div><div><div class="pname">${n ? esc(n.name) : 'Nothing queued'}</div>${n ? `<div class="psub"><span class="chip" data-t="${n.type}">${n.type}</span><span>${timeRange(n)}</span></div>` : ''}${n && n.start != null ? `<div class="mono muted" style="margin-top:4px">in <span data-k="eta"></span></div>` : ''}</div>`;
+    el.innerHTML = `<div class="thumb"></div><div><div class="pname">${n ? esc(n.name) : 'Nothing queued'}</div>${n ? `<div class="psub"><span class="chip" data-t="${n.type}">${n.type}</span><span>${timeRange(n)}</span></div>` : ''}${n && n.start != null ? `<div class="mono muted" style="margin-top:4px">in <span data-k="eta"></span></div>` : ''}${n && n.note ? `<div class="pnote">${esc(n.note)}</div>` : ''}</div>`;
     thumbFor(n, $('.thumb', el)); el._n = n;
   }
   function renderLog() {
@@ -284,6 +286,8 @@
   const FRAME_MAX = 960000; // stays under the 1 MiB WebSocket message limit
   const WORKLET = "class P extends AudioWorkletProcessor{constructor(){super();this.b=[];this.n=0;this.need=Math.round(sampleRate*0.2)}process(i){const c=i[0]&&i[0][0];if(c){this.b.push(new Float32Array(c));this.n+=c.length;if(this.n>=this.need){const o=new Float32Array(this.n);let k=0;for(const x of this.b){o.set(x,k);k+=x.length}this.b=[];this.n=0;this.port.postMessage(o,[o.buffer])}}return true}}registerProcessor('lb-cap',P)";
   const slots = { A: null, B: null }, sst = { minInt: 83, adapt: 1, ok: 0, prev: null, busy: false, lastSend: 0, sharpAt: 0, sent: [], loop: 0, statAt: 0 };
+  const cfg = { A: { ratio: '16:9', q: 'k2' }, B: { ratio: '16:9', q: 'k2' } }; // per-window picture shape and quality
+  const RATIOS = { '16:9': 16 / 9, '16:10': 1.6, '4:3': 4 / 3, '21:9': 21 / 9, source: 0 };
   const sel = { A: null, B: null }; // playlist item chosen for a slot instead of a screen source
   let studio = null, mixerUI = null, selSlot = 'B', pgm = 'A', frozen = false, sendNow = true, airWas = false, cropping = null;
   const cv = document.createElement('canvas'), cg = cv.getContext('2d'), sm = document.createElement('canvas'), smg = sm.getContext('2d', { willReadFrequently: true });
@@ -305,9 +309,16 @@
     return c ? { x: Math.round(c.x * vw), y: Math.round(c.y * vh), w: Math.max(16, Math.round(c.w * vw)), h: Math.max(16, Math.round(c.h * vh)) } : { x: 0, y: 0, w: vw, h: vh };
   };
 
+  // The picture is letterboxed inside a fixed 16:9 window; this is where it sits, as fractions of the window.
+  const fit = (w, sl) => {
+    const [vw, vh] = sl ? dimsOf(sl) : [0, 0], r = w.getBoundingClientRect(); if (!vw || !vh || !r.width || !r.height) return { x: 0, y: 0, w: 1, h: 1 };
+    const va = vw / vh, ba = r.width / r.height;
+    return va > ba ? { x: 0, y: (1 - ba / va) / 2, w: 1, h: ba / va } : { x: (1 - va / ba) / 2, y: 0, w: va / ba, h: 1 };
+  };
   function buildStudio() {
     const slot = (id) => `<div class="slot" data-s="${id}"><div class="shead"><b>${id}</b><span class="stag" data-k="tag"></span><span class="grow"></span><span class="muted" data-k="aud"></span></div>
       <div class="vwrap" data-k="wrap"><video muted playsinline></video><div class="cropbox" data-k="box" hidden></div><div class="empty" data-k="empty">No source</div></div>
+      <div class="row"><label class="num">Shape <select data-k="ratio" aria-label="Window shape"><option value="16:9">16:9</option><option value="16:10">16:10</option><option value="4:3">4:3</option><option value="21:9">21:9</option><option value="source">Like source</option></select></label><label class="num">Quality <select data-k="qual" aria-label="Window quality"><option value="low">Low</option><option value="mid">Medium</option><option value="high">High</option><option value="k2">2K</option></select></label></div>
       <div class="row"><button class="key sm" data-k="pick" type="button">Pick source</button><select data-k="item" aria-label="Playlist item for this slot"></select><button class="key sm" data-k="crop" type="button">Crop</button><button class="key sm" data-k="uncrop" type="button">Reset crop</button><button class="key sm danger" data-k="stop" type="button">Stop</button></div></div>`;
     const el = h(`<div class="deck stu"><div class="slots">${slot('A')}${slot('B')}</div>
       <div class="row selbar"><span class="lbl">Controls for</span><div class="seg" role="group" aria-label="Selected window"><button type="button" data-k="selA">A</button><button type="button" data-k="selB">B</button></div><span class="muted" data-k="selrole"></span></div>
@@ -315,7 +326,7 @@
         <select data-k="fx" aria-label="Transition"><option value="cut">Cut</option><option value="fade" selected>Fade</option></select>
         <label class="num"><input data-k="ms" type="number" min="100" max="3000" step="100" value="500" aria-label="Fade milliseconds"> ms</label>
         <button class="tog" data-k="freeze" type="button">Freeze</button>
-        <select data-k="q" aria-label="Quality"><option value="low">Low</option><option value="mid">Medium</option><option value="high">High</option><option value="k2" selected>2K</option></select></div>
+        </div>
       <p class="muted" data-k="stat" style="margin:0;font-size:12.5px"></p></div>`);
     el.addEventListener('click', (e) => {
       const k = e.target.closest('[data-k]')?.dataset.k, id = e.target.closest('.slot')?.dataset.s;
@@ -327,7 +338,9 @@
       else if (k === 'freeze') { frozen = !frozen; if (!frozen) sendNow = true; renderStudio(); }
     });
     el.addEventListener('change', (e) => {
-      if (e.target.dataset.k !== 'item') return;
+      const kk = e.target.dataset.k, sid = e.target.closest('.slot')?.dataset.s;
+      if ((kk === 'ratio' || kk === 'qual') && sid) { cfg[sid][kk === 'ratio' ? 'ratio' : 'q'] = e.target.value; if (sid === pgm) { sst.prev = null; sendNow = true; } renderStudio(); return; }
+      if (kk !== 'item') return;
       const id = e.target.closest('.slot').dataset.s, v = e.target.value; if (!v) return;
       dropSource(id, false); sel[id] = v;
       if (id === pgm && S && S.live) act('item', { id: v });
@@ -335,8 +348,8 @@
     });
     for (const w of el.querySelectorAll('[data-k="wrap"]')) {
       const id = w.closest('.slot').dataset.s; let a = null;
-      const pt = (e) => { const r = w.getBoundingClientRect(); return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) }; };
-      const draw = (b) => { const bx = w.querySelector('[data-k="box"]'); bx.hidden = false; Object.assign(bx.style, { left: b.x * 100 + '%', top: b.y * 100 + '%', width: b.w * 100 + '%', height: b.h * 100 + '%' }); };
+      const pt = (e) => { const r = w.getBoundingClientRect(), f = fit(w, slots[id]); return { x: Math.min(1, Math.max(0, ((e.clientX - r.left) / r.width - f.x) / f.w)), y: Math.min(1, Math.max(0, ((e.clientY - r.top) / r.height - f.y) / f.h)) }; };
+      const draw = (b) => { const bx = w.querySelector('[data-k="box"]'), f = fit(w, slots[id]); bx.hidden = false; Object.assign(bx.style, { left: (f.x + b.x * f.w) * 100 + '%', top: (f.y + b.y * f.h) * 100 + '%', width: b.w * f.w * 100 + '%', height: b.h * f.h * 100 + '%' }); };
       w.addEventListener('pointerdown', (e) => { if (cropping !== id || !slots[id]) return; a = pt(e); w.setPointerCapture(e.pointerId); draw({ x: a.x, y: a.y, w: 0, h: 0 }); });
       w.addEventListener('pointermove', (e) => { if (!a) return; const p = pt(e); draw({ x: Math.min(a.x, p.x), y: Math.min(a.y, p.y), w: Math.abs(p.x - a.x), h: Math.abs(p.y - a.y) }); });
       w.addEventListener('pointerup', (e) => {
@@ -352,24 +365,26 @@
     if (!studio) return;
     for (const id of ['A', 'B']) {
       const sl = slots[id], box = studio.querySelector(`[data-s="${id}"]`), q = (k) => box.querySelector(`[data-k="${k}"]`), on = id === pgm;
+      { const c = cfg[id], rr = c.ratio === 'source' ? (sl ? dimsOf(sl) : [16, 9]) : null; q('wrap').style.aspectRatio = rr ? (rr[0] || 16) + ' / ' + (rr[1] || 9) : c.ratio.replace(':', ' / ');
+        if (document.activeElement !== q('ratio')) q('ratio').value = c.ratio; if (document.activeElement !== q('qual')) q('qual').value = c.q; }
       q('tag').textContent = on ? 'PROGRAM' : 'PREVIEW'; q('tag').className = 'stag ' + (on ? 'pgm' : 'pvw');
       const si = sel[id] && items.get(sel[id]), ib = q('item'), want = ['<option value="">Playlist item…</option>', ...order.map((i) => items.get(i)).filter((it) => it && it.type !== 'screen').map((it) => `<option value="${esc(it.id)}">${esc(it.name)}</option>`)].join('');
       if (ib._h !== want && document.activeElement !== ib) { ib._h = want; ib.innerHTML = want; } ib.value = si ? si.id : '';
       if (sel[id] && !si) sel[id] = null;
       q('empty').hidden = !!sl; q('stop').disabled = !sl && !si; if (si) { q('empty').hidden = false; q('empty').style.cssText = 'background-size:contain;background-repeat:no-repeat;background-position:center'; thumbFor(si, q('empty')); } else if (!sl) { q('empty').textContent = 'No source'; q('empty').style.cssText = ''; }
-      q('wrap').style.aspectRatio = si ? '16 / 9' : q('wrap').style.aspectRatio;
+      
       q('crop').disabled = !sl; box.classList.toggle('sel', id === selSlot); q('uncrop').disabled = !sl || !sl.crop;
       q('crop').classList.toggle('on', cropping === id); q('wrap').classList.toggle('cropping', cropping === id);
       q('pick').textContent = sl ? 'Change source' : 'Pick source';
       q('aud').textContent = sl ? (sl.audio ? 'sound on' : 'no sound') : si ? si.type : '';
-      const b = q('box'); if (sl && sl.crop) { b.hidden = false; Object.assign(b.style, { left: sl.crop.x * 100 + '%', top: sl.crop.y * 100 + '%', width: sl.crop.w * 100 + '%', height: sl.crop.h * 100 + '%' }); } else b.hidden = true;
+      const b = q('box'); if (sl && sl.crop) { const f = fit(q('wrap'), sl); b.hidden = false; Object.assign(b.style, { left: (f.x + sl.crop.x * f.w) * 100 + '%', top: (f.y + sl.crop.y * f.h) * 100 + '%', width: sl.crop.w * f.w * 100 + '%', height: sl.crop.h * f.h * 100 + '%' }); } else b.hidden = true;
     }
     const f = studio.querySelector('[data-k="freeze"]'); f.classList.toggle('on', frozen); f.textContent = frozen ? 'Frozen' : 'Freeze';
     const S_ = (k) => studio.querySelector(`[data-k="${k}"]`), isP = selSlot === pgm;
     S_('selA').classList.toggle('on', selSlot === 'A'); S_('selB').classList.toggle('on', selSlot === 'B');
     S_('selrole').textContent = isP ? 'Program: on air' : 'Preview: not on air yet';
     S_('take').disabled = isP || (!slots[selSlot] && !sel[selSlot]); S_('fx').disabled = S_('ms').disabled = isP;
-    S_('freeze').disabled = S_('q').disabled = !isP;
+    S_('freeze').disabled = !isP;
   }
 
   function updateStats() {
@@ -385,7 +400,7 @@
     let stream; try { stream = await navigator.mediaDevices.getDisplayMedia({ video: { width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 15, max: 20 }, cursor: 'always' }, audio: true }); } catch (e) { return; }
     dropSource(id, false); sel[id] = null;
     const box = studio.querySelector(`[data-s="${id}"]`), vid = box.querySelector('video'), sl = { stream, vid, crop: null, audio: null };
-    vid.onloadedmetadata = () => { box.querySelector('[data-k="wrap"]').style.aspectRatio = vid.videoWidth + ' / ' + vid.videoHeight; };
+    vid.onloadedmetadata = () => renderStudio();
     vid.srcObject = stream; vid.muted = true; vid.play().catch(() => {});
     slots[id] = sl; readFrames(sl);
     stream.getVideoTracks()[0].addEventListener('ended', () => { if (slots[id] === sl) dropSource(id, true); });
@@ -398,7 +413,7 @@
     const sl = slots[id]; if (!sl) return;
     sl.stream.getTracks().forEach((t) => t.stop()); if (sl.audio) sl.audio.ctx.close().catch(() => {});
     if (sl.rd) sl.rd.cancel().catch(() => {}); if (sl.frame) { sl.frame.close(); sl.frame = null; }
-    sl.vid.srcObject = null; slots[id] = null; studio.querySelector(`[data-s="${id}"] [data-k="wrap"]`).style.aspectRatio = '';
+    sl.vid.srcObject = null; slots[id] = null;
     if (cropping === id) cropping = null;
     if (id === pgm && clearViewers) clearViewerScreen();
     renderStudio();
@@ -482,10 +497,12 @@
     return null;
   }
   async function sendFrame(sl, r, mode) {
-    const [W, Q] = SHARE_Q[studio.querySelector('[data-k="q"]').value] || SHARE_Q.k2;
+    const [W, Q] = SHARE_Q[cfg[pgm].q] || SHARE_Q.k2, ra = RATIOS[cfg[pgm].ratio] || 0;
     const sc = Math.min(1, (mode === 'sharp' ? W : Math.round(Math.min(1024, W * 0.6) * sst.adapt)) / r.w);
-    cv.width = Math.max(16, Math.round(r.w * sc)); cv.height = Math.max(16, Math.round(r.h * sc));
-    cg.drawImage(srcOf(sl), r.x, r.y, r.w, r.h, 0, 0, cv.width, cv.height);
+    const dw = Math.max(16, Math.round(r.w * sc)), dh = Math.max(16, Math.round(r.h * sc)); let cw = dw, ch = dh, ox = 0, oy = 0;
+    if (ra) { if (dw / dh > ra) { ch = Math.round(dw / ra); oy = Math.round((ch - dh) / 2); } else { cw = Math.round(dh * ra); ox = Math.round((cw - dw) / 2); } }
+    cv.width = cw; cv.height = ch; if (ra) { cg.fillStyle = '#000'; cg.fillRect(0, 0, cw, ch); }
+    cg.drawImage(srcOf(sl), r.x, r.y, r.w, r.h, ox, oy, dw, dh);
     const blob = await encode(mode === 'sharp', Q);
     if (blob && wsOpen()) { ws.send(await blob.arrayBuffer()); if (P) P.screenFrame(blob); sst.sent.push([Date.now(), blob.size]); sst.last = [cv.width, cv.height, blob.size, blob.type.slice(6)]; }
   }
@@ -631,7 +648,7 @@
       <div class="row"><span class="lbl">Track</span><b data-k="name" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">None</b><span class="mono muted" data-k="pos"></span></div>
       <div class="row"><button class="key" data-k="play" type="button" style="min-width:104px">Play</button><button class="tog" data-k="mute" type="button">Mute</button><button class="tog" data-k="loop" type="button">Loop</button><span class="muted" style="font-size:12.5px">Volume is in the Audio mixer.</span></div>
       <div class="row"><span class="mono muted" data-k="cur" style="min-width:44px">0:00</span><input type="range" class="grow" data-k="seek" min="0" max="1" step="0.1" value="0" disabled aria-label="Music position"><span class="mono muted" data-k="dur" style="min-width:44px;text-align:right">0:00</span></div>
-      <div class="row"><label class="num">Crossfade <input type="number" min="0" max="10" step="0.5" data-k="xf" aria-label="Crossfade seconds"> s</label>
+      <div class="row"><details class="adv"><summary>Crossfade</summary><label class="num"><input type="number" min="0" max="10" step="0.5" data-k="xf" aria-label="Crossfade seconds"> s</label></details>
         <select data-k="pick" class="grow" aria-label="Pick a track"></select></div>
       <div class="row"><input type="url" data-k="yt" placeholder="YouTube link" aria-label="YouTube link" style="flex:1;min-width:140px;min-height:36px;background:var(--p1);border:1px solid var(--line2);border-radius:4px;padding:0 10px">
         <button class="key sm" data-k="ytgo" type="button">Play link</button><button class="key sm" data-k="up" type="button">Upload audio</button><input type="file" accept="audio/*" data-k="file" hidden>
@@ -679,6 +696,7 @@
     $('#clock').textContent = fmtClock(srvNow());
     if (S.rehearsal) $('#simNow').textContent = S.sim.on ? 'Sim time ' + fmtClock(schedNow()) : '';
     if (deck && deck.tick) deck.tick(); if (musicUI) musicUI.sync(); if (mixerUI) mixerUI.sync();
+    { const cur = S.itemId ? items.get(S.itemId) : null; $('#dockName').textContent = (S.live ? '' : 'Off air · ') + (cur ? cur.name : 'Nothing on program') + (S.paused ? ' (paused)' : ''); $('#dock .dot').className = 'dot ' + (S.live ? 'bad' : ''); $('#dockPause').textContent = S.paused ? 'Resume' : 'Pause'; $('#transport [data-t="blank"]').textContent = S.screen === 'blank' ? 'Restore screen' : 'Hold to blank'; }
     const n = $('#nextUp')._n; const eta = $('[data-k="eta"]', $('#nextUp'));
     if (n && eta && n.start != null) { const s = Math.max(0, Math.round((n.start - schedNow()) / 1000)); eta.textContent = s >= 3600 ? `${Math.floor(s / 3600)}h ${pad(Math.floor((s % 3600) / 60))}m` : `${Math.floor(s / 60)}m ${pad(s % 60)}s`; }
   }, 250);
@@ -689,6 +707,7 @@
     try { await login($('#pw').value); $('#pw').value = ''; start(); } catch (x) { err.textContent = x.message; }
   });
   $('#btnOut').onclick = logout;
+  $('#btnClearLog').onclick = () => { if (document.body.classList.contains('monitor')) return toast('View-only account.', 'bad'); if (log.length && confirm('Clear the action log for everyone?')) send({ t: 'logclear' }); };
   $('#modeSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b && S && S.mode !== b.dataset.mode) act('mode', { mode: b.dataset.mode }); });
   $('#btnLive').onclick = () => {
     if (!S) return;
@@ -718,6 +737,31 @@
     if (t === 'prev' || t === 'next') act(t); else if (t === 'pause') act(S.paused ? 'resume' : 'pause'); else act('screen', { v: t });
   });
 
+  let lastE = 0;
+  (function holdBlank() {
+    const b = $('#transport [data-t="blank"]'); let tm = 0, ok = false;
+    const stop = () => { clearTimeout(tm); b.classList.remove('arming'); };
+    b.addEventListener('pointerdown', () => { if (S && S.screen === 'blank') return; b.classList.add('arming'); tm = setTimeout(() => { b.classList.remove('arming'); ok = true; b.click(); }, 700); });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => b.addEventListener(ev, stop));
+    $('#transport').addEventListener('click', (e) => { if (e.target.closest('[data-t="blank"]') && !ok && !(S && S.screen === 'blank')) { e.stopPropagation(); toast('Hold the button for a moment to blank the screen.', 'bad'); } ok = false; }, true);
+  })();
+  (function dock() {
+    const d = $('#dock'), pv = $('#pv'); let seen = true;
+    new IntersectionObserver(([en]) => { seen = en.isIntersecting; d.hidden = seen; }, { threshold: 0.1 }).observe(pv);
+    d.addEventListener('click', (e) => { const k = e.target.closest('[data-d]')?.dataset.d; if (k) $(`#transport [data-t="${k}"]`).click(); });
+  })();
+  (function collapsible() {
+    let st = {}; try { st = JSON.parse(localStorage.getItem('lb_fold') || '{}'); } catch (e) { /* none */ }
+    $$('.phead.sub').forEach((hd) => {
+      const body = hd.nextElementSibling, key = hd.querySelector('h3').textContent.trim() || 'x'; if (!body) return;
+      hd.classList.add('fold'); hd.tabIndex = 0; hd.setAttribute('role', 'button');
+      const set = (shut) => { body.hidden = shut; hd.classList.toggle('shut', shut); hd.setAttribute('aria-expanded', String(!shut)); };
+      if (key !== 'Controls') set(!!st[key]);
+      hd.addEventListener('click', () => { const shut = !body.hidden; set(shut); st[key] = shut; try { localStorage.setItem('lb_fold', JSON.stringify(st)); } catch (e) { /* private mode */ } });
+      hd.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); hd.click(); } });
+    });
+  })();
+
   // Mouse and touch clicks drop focus, so shortcuts keep working. Keyboard users keep it.
   document.addEventListener('click', (e) => { if (e.detail > 0) e.target.closest?.('button,summary')?.blur(); }, true);
 
@@ -735,7 +779,7 @@
       case '-': case '_': LB.setZoom && LB.setZoom(c.zoom / 1.25); break; case '0': LB.setZoom && LB.setZoom(1); break;
       case 'f': case 'F': act('fit', { v: S.fit === 'fit' ? 'fill' : 'fit' }); break;
       case 's': case 'S': act('screen', { v: 'show' }); break; case 'b': case 'B': act('screen', { v: 'black' }); break;
-      case 'w': case 'W': act('screen', { v: 'waiting' }); break; case 'e': case 'E': act('screen', { v: 'blank' }); break;
+      case 'w': case 'W': act('screen', { v: 'waiting' }); break; case 'e': case 'E': if (S.screen === 'blank' || Date.now() - lastE < 1500) { lastE = 0; act('screen', { v: 'blank' }); } else { lastE = Date.now(); toast('Press E again to blank the screen.', 'bad'); } break;
       case 'm': case 'M': act('mmute', { v: !S.music.muted }); break;
       default: used = false;
     }
@@ -746,7 +790,7 @@
 
   /* ---------- boot ---------- */
   function start() {
-    $('#login').hidden = true; $('#app').hidden = false;
+    $('#login').hidden = true; $('#app').hidden = false; document.body.classList.toggle('monitor', localStorage.getItem('lb_role') === 'monitor');
     if (!P) {
       P = new LBPlayer($('#pv'), { audio: false, now: srvNow, onFail: (id, msg) => toast(`Preview failed: ${msg}`, 'bad') });
       musicUI = buildMusic(); $('#music').append(musicUI.el);
@@ -758,7 +802,7 @@
   }
   LB.P = () => P;
   (async () => {
-    if (tok) { try { await api('/api/me'); start(); return; } catch { /* fall through to login */ } }
+    if (tok) { try { const me = await api('/api/me'); localStorage.setItem('lb_role', me.role || 'admin'); start(); return; } catch { /* fall through to login */ } }
     $('#login').hidden = false;
   })();
 })();

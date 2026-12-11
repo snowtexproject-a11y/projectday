@@ -73,10 +73,10 @@ export class Room {
     if (url.pathname === '/rl') return this.rateLimit(url);
     if (url.pathname === '/ws') {
       if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected WebSocket', { status: 426 });
-      const role = req.headers.get('x-role') === 'admin' ? 'admin' : 'viewer';
+      const xr = req.headers.get('x-role'), role = xr === 'admin' || xr === 'monitor' ? 'admin' : 'viewer';
       if (role === 'viewer' && !(await this.checkCode(req.headers.get('cf-connecting-ip') || 'x', url.searchParams.get('code') || '', url.searchParams.get('pass') || '')).ok) return new Response('Access code required', { status: 403 });
       const [client, server] = Object.values(new WebSocketPair());
-      this.ctx.acceptWebSocket(server, [role]);
+      this.ctx.acceptWebSocket(server, xr === 'monitor' ? ['admin', 'mon'] : [role]);
       const now = Date.now();
       if (this.tick(now)) { this.broadcastState(); }
       if (role === 'admin') this.sendFull(server); else { this.send(server, this.viewerMsg()); if (this.frame) try { server.send(this.frame); } catch {} }
@@ -126,7 +126,7 @@ export class Room {
   async webSocketMessage(ws, raw) {
     if (typeof raw !== 'string') {
       // Screen-share frame (JPEG) from the admin: remember the latest one and fan it out to viewers.
-      if (raw && raw.byteLength > 0 && raw.byteLength <= 1000000 && this.ctx.getTags(ws)[0] === 'admin') {
+      if (raw && raw.byteLength > 0 && raw.byteLength <= 1000000 && this.ctx.getTags(ws)[0] === 'admin' && !this.ctx.getTags(ws).includes('mon')) {
         const audio = new Uint8Array(raw, 0, 1)[0] === 0xA1;
         if (audio && raw.byteLength > 60000) return;
         if (!audio) this.frame = raw;
@@ -140,7 +140,9 @@ export class Room {
     if (m.t === 'ping') return this.send(ws, { t: 'pong', c: m.c, s: now });
     if (m.t === 'sync') { if (this.tick(now)) this.broadcastState(); return role === 'admin' ? this.sendFull(ws) : this.send(ws, this.viewerMsg()); }
     if (role !== 'admin') { if (m.t === 'fail') this.onFail(m, now); return; }
+    if (this.ctx.getTags(ws).includes('mon')) return; // view-only account: can watch, cannot act
     if (m.t === 'sfx') { const o = JSON.stringify({ t: 'sfx', ms: num(m.ms, 0, 3000, 0) }); for (const w of this.ctx.getWebSockets('viewer')) try { w.send(o); } catch {} return; }
+    if (m.t === 'logclear') { this.log = []; this.ctx.storage.put('log', this.log); this.toAdmins({ t: 'logclear' }); this.L('Log cleared'); return; }
     if (m.t === 'scr') { this.frame = null; const o = JSON.stringify({ t: 'soff' }); for (const w of this.ctx.getWebSockets('viewer')) try { w.send(o); } catch {} return; }
 
     if (this.tick(now)) this.broadcastState();

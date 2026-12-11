@@ -19,6 +19,10 @@ Cloudflare Pages is not needed (this differs from the design document).
 To deploy from GitHub: Cloudflare dashboard, import the repo with project name
 `live-broadcast`, root directory `worker`, deploy command `npx wrangler deploy`.
 
+## View-only account (optional)
+Set a `VIEW_PASSWORD` secret to let a second person watch the panel without being able to change anything:
+`npx wrangler secret put VIEW_PASSWORD -c worker/wrangler.toml`
+
 ## File storage
 Uploads are kept in Durable Objects (free plan: 5 GB per account, with daily
 request and row limits). No R2 and no card.

@@ -12,8 +12,8 @@ const b64u = (buf) => { let s = ''; for (const b of new Uint8Array(buf)) s += St
 const unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 const hkey = (env) => crypto.subtle.importKey('raw', te.encode(env.SESSION_KEY), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 
-async function signToken(env) {
-  const body = b64u(te.encode(JSON.stringify({ r: 'admin', exp: Date.now() + TOKEN_TTL })));
+async function signToken(env, role = 'admin') {
+  const body = b64u(te.encode(JSON.stringify({ r: role, exp: Date.now() + TOKEN_TTL })));
   return body + '.' + b64u(await crypto.subtle.sign('HMAC', await hkey(env), te.encode(body)));
 }
 async function verifyToken(env, tok) {
@@ -23,7 +23,7 @@ async function verifyToken(env, tok) {
   try {
     if (!(await crypto.subtle.verify('HMAC', await hkey(env), unb64u(sig), te.encode(body)))) return false;
     const p = JSON.parse(td.decode(unb64u(body)));
-    return p.r === 'admin' && p.exp > Date.now();
+    return (p.r === 'admin' || p.r === 'monitor') && p.exp > Date.now() ? p.r : false;
   } catch { return false; }
 }
 async function safeEqual(a, b) {
@@ -65,9 +65,9 @@ export default {
 
     if (p === '/ws') {
       if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected WebSocket', { status: 426 });
-      const admin = url.searchParams.get('role') === 'admin';
-      if (admin && !(await isAdmin(req, env, url))) return new Response('Unauthorized', { status: 401 });
-      const r = new Request(req); r.headers.set('x-role', admin ? 'admin' : 'viewer');
+      const admin = url.searchParams.get('role') === 'admin', who = admin ? await isAdmin(req, env, url) : null;
+      if (admin && !who) return new Response('Unauthorized', { status: 401 });
+      const r = new Request(req); r.headers.set('x-role', admin ? who : 'viewer');
       return room(env).fetch(r);
     }
 
@@ -88,14 +88,18 @@ export default {
       const chk = await roomCall(env, q + '&act=check');
       if (chk.blocked) return json({ error: `Too many attempts. Try again in ${chk.retry}s.` }, 429);
       let body = {}; try { body = await req.json(); } catch {}
-      if (!(await safeEqual(String(body.password || ''), env.ADMIN_PASSWORD))) { await roomCall(env, q + '&act=fail'); return json({ error: 'Wrong password' }, 401); }
+      const pw = String(body.password || '');
+      const role = (await safeEqual(pw, env.ADMIN_PASSWORD)) ? 'admin' : (env.VIEW_PASSWORD && (await safeEqual(pw, env.VIEW_PASSWORD))) ? 'monitor' : null;
+      if (!role) { await roomCall(env, q + '&act=fail'); return json({ error: 'Wrong password' }, 401); }
       await roomCall(env, q + '&act=ok');
-      return json({ token: await signToken(env) });
+      return json({ token: await signToken(env, role), role });
     }
 
     if (p.startsWith('/api/')) {
-      if (!(await isAdmin(req, env, url))) return json({ error: 'Unauthorized' }, 401);
-      if (p === '/api/me') return json({ ok: true });
+      const who = await isAdmin(req, env, url);
+      if (!who) return json({ error: 'Unauthorized' }, 401);
+      if (p === '/api/me') return json({ ok: true, role: who });
+      if (who !== 'admin') return json({ error: 'View-only account.' }, 403);
 
       if (p === '/api/upload' && req.method === 'PUT') {
         const type = (req.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();

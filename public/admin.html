@@ -83,7 +83,7 @@
         <button class="key" data-t="show" type="button">Show</button>
         <button class="key" data-t="black" type="button">Black</button>
         <button class="key" data-t="waiting" type="button">Waiting</button>
-        <button class="key danger" data-t="blank" type="button">Emergency blank</button>
+        <span class="grow"></span><button class="key danger hold" data-t="blank" type="button" title="Hold for 0.7 seconds">Hold to blank</button>
       </div>
       <div class="phead sub"><h3 id="deckTitle">Controls</h3></div>
       <div id="deck"></div>
@@ -102,7 +102,7 @@
       <ul id="uploads" class="uploads"><li class="muted empty">No uploads yet.</li></ul>
       <div class="phead"><h2>Problems</h2><div class="grow"></div></div>
       <ul id="flags" class="flags"><li class="muted empty">No viewer problems reported.</li></ul>
-      <div class="phead"><h2>Action log</h2></div>
+      <div class="phead"><h2>Action log</h2><div class="grow"></div><button id="btnClearLog" class="key sm" type="button">Clear log</button></div>
       <ol id="log" class="log"></ol>
       <details class="keys">
         <summary>Keyboard shortcuts</summary>
@@ -123,6 +123,10 @@
   </main>
 </div>
 
+<div id="dock" class="dock" hidden aria-label="Quick controls">
+  <i class="dot"></i><span id="dockName" class="dname">Nothing on air</span>
+  <button class="key sm" data-d="prev" type="button">Prev</button><button class="key sm" data-d="pause" type="button" id="dockPause">Pause</button><button class="key sm primary" data-d="next" type="button">Next</button><button class="key sm" data-d="black" type="button">Black</button>
+</div>
 <dialog id="dlgItem" class="dlg"></dialog>
 <dialog id="dlgPre" class="dlg"></dialog>
 <div id="toasts" aria-live="polite"></div>
