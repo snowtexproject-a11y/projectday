@@ -3,7 +3,7 @@
 const B = process.env.BASE || 'localhost:8787', N = +process.env.VIEWERS || 100, SECS = +process.env.SECONDS || 15, FRAME = 60000;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let fails = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
-const open = (u) => new Promise((res, rej) => { const w = new WebSocket(u); w.binaryType = 'arraybuffer'; w.log = []; w.bins = []; w.onmessage = (e) => { if (typeof e.data === 'string') w.log.push(JSON.parse(e.data).t); else { w.log.push('bin'); w.bins.push([Date.now(), e.data]); } }; w.onopen = () => res(w); w.onerror = rej; });
+const open = (u) => new Promise((res, rej) => { const w = new WebSocket(u); w.binaryType = 'arraybuffer'; w.log = []; w.bins = []; w.fulls = []; w.onmessage = (e) => { if (typeof e.data === 'string') { const m = JSON.parse(e.data); w.log.push(m.t); if (m.t === 'full') w.fulls.push(m); } else { w.log.push('bin'); w.bins.push([Date.now(), e.data]); } }; w.onopen = () => res(w); w.onerror = rej; });
 const frame = (n) => { const b = new Uint8Array(n); new DataView(b.buffer).setFloat64(0, Date.now()); return b.buffer; };
 (async () => {
   const { token } = await (await fetch(`http://${B}/api/login`, { method: 'POST', body: JSON.stringify({ password: process.env.ADMIN_PASSWORD }) })).json();
@@ -21,7 +21,25 @@ const frame = (n) => { const b = new Uint8Array(n); new DataView(b.buffer).setFl
   ok(v1.log.includes('soff'), 'viewers are told when sharing stops');
   const v3 = await open(`ws://${B}/ws`); await wait(300);
   ok(!v3.log.includes('bin'), 'no stale frame after sharing stopped');
-  [a, v1, v2, v3].forEach((w) => w !== a && w.close());
+  // screen sound (first byte 0xA1) is relayed, never stored; fade cues are relayed; viewers cannot send either
+  const aud = (n) => { const b = new Uint8Array(n); b[0] = 0xA1; return b.buffer; };
+  const nb = v1.bins.length; a.send(aud(9601)); await wait(300);
+  ok(v1.bins.length === nb + 1 && new Uint8Array(v1.bins.at(-1)[1], 0, 1)[0] === 0xA1, 'screen sound chunk reaches viewers');
+  const v4 = await open(`ws://${B}/ws`); await wait(300);
+  ok(!v4.log.includes('bin'), 'screen sound is not stored for late joiners');
+  a.send(aud(70000)); v1.send(aud(9601)); await wait(300);
+  ok(v1.bins.length === nb + 1, 'oversized sound chunk and viewer-sent sound are dropped');
+  a.send(JSON.stringify({ t: 'sfx', ms: 99999 })); v1.send(JSON.stringify({ t: 'sfx', ms: 500 })); await wait(300);
+  ok(v4.log.filter((t) => t === 'sfx').length === 1, 'fade cue is relayed once (viewer cannot send one)');
+  const act = async (o) => { a.send(JSON.stringify({ t: 'act', ...o })); await wait(200); };
+  await act({ a: 'svol', v: 0.4 }); await act({ a: 'smute', v: true }); await act({ a: 'mduck', v: 0.6 }); await act({ a: 'amute', v: true });
+  a.send(JSON.stringify({ t: 'sync' })); await wait(300);
+  const full = a.fulls.at(-1), V = { ...full.st };
+  ok(V.svol === 0.4 && V.smute === true && V.mduck === 0.6 && V.amute === true, 'mixer settings are stored on the server', { svol: V.svol, smute: V.smute, mduck: V.mduck, amute: V.amute });
+  await act({ a: 'svol', v: 9 }); await act({ a: 'mduck', v: -3 }); a.send(JSON.stringify({ t: 'sync' })); await wait(300);
+  const V2 = a.fulls.at(-1).st; ok(V2.svol === 1 && V2.mduck === 0, 'out-of-range mixer values are clamped', { svol: V2.svol, mduck: V2.mduck });
+  await act({ a: 'smute', v: false }); await act({ a: 'amute', v: false }); await act({ a: 'svol', v: 1 }); await act({ a: 'mduck', v: 0.25 });
+  [a, v1, v2, v3, v4].forEach((w) => w !== a && w.close());
 
   // load: N viewers, ~3 frames/s of FRAME bytes for SECS seconds
   const vs = await Promise.all(Array.from({ length: N }, () => open(`ws://${B}/ws`))); await wait(500);

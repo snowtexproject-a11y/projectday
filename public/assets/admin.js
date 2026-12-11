@@ -213,6 +213,7 @@
     if (force || key !== deckKey) { deckKey = key; buildDeck(it); }
     deck.sync();
     if (musicUI) musicUI.sync();
+    if (mixerUI) mixerUI.sync();
   }
 
   function zoomWire(el) {
@@ -266,49 +267,223 @@
   }
 
   function deckScreen() {
-    const el = h(`<div class="deck"><div class="row"><button class="key" data-k="share" type="button">Share screen</button><button class="tog" data-k="vis" type="button">Visible</button></div>${ZOOM_ROW}
-      <p class="muted" style="margin:0;font-size:12.5px">Viewers see the tab or window you share, about 3 frames per second.</p></div>`);
+    const el = h(`<div class="deck"><div class="row"><button class="tog" data-k="vis" type="button">Visible</button></div>${ZOOM_ROW}
+      <p class="muted" style="margin:0;font-size:12.5px">Viewers see the program slot of the Screen studio below. Zoom and pan here move the picture on every viewer's screen.</p></div>`);
     const q = (k) => el.querySelector(`[data-k="${k}"]`), zw = zoomWire(el);
     el.addEventListener('click', (e) => {
       const k = e.target.closest('[data-k]')?.dataset.k, c = eff();
-      if (k === 'share') toggleShare(); else if (k === 'vis') act('visible', { v: !S.visible });
+      if (k === 'vis') act('visible', { v: !S.visible });
       else if (k === 'zo') zw.setZ(c.zoom / 1.25); else if (k === 'zi') zw.setZ(c.zoom * 1.25); else if (k === 'zr') zw.setZ(1);
     });
     el.addEventListener('input', (e) => { if (e.target.dataset.k === 'z') zw.setZ(+e.target.value); });
-    return { el, sync() { zw.sync(); q('vis').textContent = S.visible ? 'Visible' : 'Hidden'; q('share').textContent = sharing ? 'Stop sharing' : 'Share screen'; }, tick() {} };
+    return { el, sync() { zw.sync(); q('vis').textContent = S.visible ? 'Visible' : 'Hidden'; }, tick() {} };
   }
 
-  /* ---------- screen share: JPEG frames over the existing WebSocket ---------- */
-  let sharing = null; const SHARE_Q = { low: [1000, 0.55], mid: [1280, 0.65], high: [1600, 0.75] };
-  async function toggleShare() {
-    if (sharing) return stopShare();
+  /* ---------- screen studio: two capture slots (Program and Preview), Take, freeze, crop, sound ---------- */
+  const SHARE_Q = { low: [1280, 0.75], mid: [1600, 0.8], high: [1920, 0.85], k2: [2560, 0.85] }; // [width of a sharp frame, its quality]
+  const FRAME_MAX = 960000; // stays under the 1 MiB WebSocket message limit
+  const WORKLET = "class P extends AudioWorkletProcessor{constructor(){super();this.b=[];this.n=0;this.need=Math.round(sampleRate*0.2)}process(i){const c=i[0]&&i[0][0];if(c){this.b.push(new Float32Array(c));this.n+=c.length;if(this.n>=this.need){const o=new Float32Array(this.n);let k=0;for(const x of this.b){o.set(x,k);k+=x.length}this.b=[];this.n=0;this.port.postMessage(o,[o.buffer])}}return true}}registerProcessor('lb-cap',P)";
+  const slots = { A: null, B: null }, sst = { minInt: 125, adapt: 1, ok: 0, prev: null, busy: false, lastSend: 0, sharpAt: 0, sent: [], loop: 0, statAt: 0 };
+  let studio = null, mixerUI = null, pgm = 'A', frozen = false, sendNow = true, airWas = false, cropping = null;
+  const cv = document.createElement('canvas'), cg = cv.getContext('2d'), sm = document.createElement('canvas'), smg = sm.getContext('2d', { willReadFrequently: true });
+  sm.width = 64; sm.height = 36;
+  const screenOnAir = () => { const it = S && S.live && S.itemId ? items.get(S.itemId) : null; return !!(it && it.type === 'screen'); };
+  const wsOpen = () => !!(ws && ws.readyState === 1);
+  const clearViewerScreen = () => { if (wsOpen()) ws.send(JSON.stringify({ t: 'scr', on: false })); if (P) P.screenFrame(null); sst.prev = null; };
+  const srcOf = (sl) => sl.frame || sl.vid;
+  const dimsOf = (sl) => (sl.frame ? [sl.frame.displayWidth, sl.frame.displayHeight] : [sl.vid.videoWidth, sl.vid.videoHeight]);
+  function readFrames(sl) {
+    if (!window.MediaStreamTrackProcessor) return;
+    try {
+      sl.rd = new MediaStreamTrackProcessor({ track: sl.stream.getVideoTracks()[0] }).readable.getReader();
+      (async () => { for (;;) { const { value, done } = await sl.rd.read(); if (done) break; if (sl.frame) sl.frame.close(); sl.frame = value; } })().catch(() => {});
+    } catch (e) { sl.rd = null; }
+  }
+  const cropRect = (sl) => {
+    const [vw, vh] = dimsOf(sl), c = sl.crop;
+    return c ? { x: Math.round(c.x * vw), y: Math.round(c.y * vh), w: Math.max(16, Math.round(c.w * vw)), h: Math.max(16, Math.round(c.h * vh)) } : { x: 0, y: 0, w: vw, h: vh };
+  };
+
+  function buildStudio() {
+    const slot = (id) => `<div class="slot" data-s="${id}"><div class="shead"><b>${id}</b><span class="stag" data-k="tag"></span><span class="grow"></span><span class="muted" data-k="aud"></span></div>
+      <div class="vwrap" data-k="wrap"><video muted playsinline></video><div class="cropbox" data-k="box" hidden></div><div class="empty" data-k="empty">No source</div></div>
+      <div class="row"><button class="key sm" data-k="pick" type="button">Pick source</button><button class="key sm" data-k="crop" type="button">Crop</button><button class="key sm" data-k="uncrop" type="button">Reset crop</button><button class="key sm danger" data-k="stop" type="button">Stop</button></div></div>`;
+    const el = h(`<div class="deck stu"><div class="slots">${slot('A')}${slot('B')}</div>
+      <div class="row"><button class="key primary" data-k="take" type="button">TAKE</button>
+        <select data-k="fx" aria-label="Transition"><option value="cut">Cut</option><option value="fade" selected>Fade</option></select>
+        <label class="num"><input data-k="ms" type="number" min="100" max="3000" step="100" value="500" aria-label="Fade milliseconds"> ms</label>
+        <button class="tog" data-k="freeze" type="button">Freeze</button>
+        <select data-k="q" aria-label="Quality"><option value="low">Low</option><option value="mid">Medium</option><option value="high">High</option><option value="k2" selected>2K</option></select></div>
+      <p class="muted" data-k="stat" style="margin:0;font-size:12.5px"></p></div>`);
+    el.addEventListener('click', (e) => {
+      const k = e.target.closest('[data-k]')?.dataset.k, id = e.target.closest('.slot')?.dataset.s;
+      if (k === 'pick') pickSource(id); else if (k === 'stop') dropSource(id, true);
+      else if (k === 'crop') { cropping = cropping === id ? null : id; renderStudio(); }
+      else if (k === 'uncrop') { if (slots[id]) { slots[id].crop = null; if (id === pgm) { sst.prev = null; sendNow = true; } } cropping = null; renderStudio(); }
+      else if (k === 'take') takeStudio();
+      else if (k === 'freeze') { frozen = !frozen; if (!frozen) sendNow = true; renderStudio(); }
+    });
+    for (const w of el.querySelectorAll('[data-k="wrap"]')) {
+      const id = w.closest('.slot').dataset.s; let a = null;
+      const pt = (e) => { const r = w.getBoundingClientRect(); return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) }; };
+      const draw = (b) => { const bx = w.querySelector('[data-k="box"]'); bx.hidden = false; Object.assign(bx.style, { left: b.x * 100 + '%', top: b.y * 100 + '%', width: b.w * 100 + '%', height: b.h * 100 + '%' }); };
+      w.addEventListener('pointerdown', (e) => { if (cropping !== id || !slots[id]) return; a = pt(e); w.setPointerCapture(e.pointerId); draw({ x: a.x, y: a.y, w: 0, h: 0 }); });
+      w.addEventListener('pointermove', (e) => { if (!a) return; const p = pt(e); draw({ x: Math.min(a.x, p.x), y: Math.min(a.y, p.y), w: Math.abs(p.x - a.x), h: Math.abs(p.y - a.y) }); });
+      w.addEventListener('pointerup', (e) => {
+        if (!a) return; const p = pt(e), b = { x: Math.min(a.x, p.x), y: Math.min(a.y, p.y), w: Math.abs(p.x - a.x), h: Math.abs(p.y - a.y) }; a = null; cropping = null;
+        if (slots[id] && b.w > 0.05 && b.h > 0.05) { slots[id].crop = b; if (id === pgm) { sst.prev = null; sendNow = true; } }
+        renderStudio();
+      });
+    }
+    return el;
+  }
+
+  function renderStudio() {
+    if (!studio) return;
+    for (const id of ['A', 'B']) {
+      const sl = slots[id], box = studio.querySelector(`[data-s="${id}"]`), q = (k) => box.querySelector(`[data-k="${k}"]`), on = id === pgm;
+      q('tag').textContent = on ? 'PROGRAM' : 'PREVIEW'; q('tag').className = 'stag ' + (on ? 'pgm' : 'pvw');
+      q('empty').hidden = !!sl; q('stop').disabled = !sl; q('crop').disabled = !sl; q('uncrop').disabled = !sl || !sl.crop;
+      q('crop').classList.toggle('on', cropping === id); q('wrap').classList.toggle('cropping', cropping === id);
+      q('pick').textContent = sl ? 'Change source' : 'Pick source';
+      q('aud').textContent = sl ? (sl.audio ? 'sound on' : 'no sound') : '';
+      const b = q('box'); if (sl && sl.crop) { b.hidden = false; Object.assign(b.style, { left: sl.crop.x * 100 + '%', top: sl.crop.y * 100 + '%', width: sl.crop.w * 100 + '%', height: sl.crop.h * 100 + '%' }); } else b.hidden = true;
+    }
+    const f = studio.querySelector('[data-k="freeze"]'); f.classList.toggle('on', frozen); f.textContent = frozen ? 'Frozen' : 'Freeze';
+    studio.querySelector('[data-k="take"]').disabled = !slots[pgm === 'A' ? 'B' : 'A'];
+  }
+
+  function updateStats() {
+    const now = Date.now(); if (!studio || now - sst.statAt < 500) return; sst.statAt = now;
+    sst.sent = sst.sent.filter((s) => now - s[0] < 3000);
+    const fps = sst.sent.length / 3, kb = sst.sent.reduce((a, s) => a + s[1], 0) / 3 / 1024, air = screenOnAir();
+    studio.querySelector('[data-k="stat"]').textContent = !slots[pgm] ? 'Pick a source for the program slot.' : !air ? 'Not on air. Frames are sent only while a Screen item is live, so you can prepare both slots now.'
+      : frozen ? 'Frozen. Viewers keep the last picture.' : `Sending ${fps.toFixed(1)} frames/s, ${kb.toFixed(0)} KB/s, detail ${Math.round(sst.adapt * 100)}%${sst.last ? `, last ${sst.last[0]}\u00d7${sst.last[1]} ${sst.last[3].toUpperCase()} ${Math.round(sst.last[2] / 1024)} KB` : ''}`;
+  }
+
+  async function pickSource(id) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) return toast('This browser cannot share the screen.', 'bad');
-    let stream; try { stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 5 }, audio: false }); } catch (e) { return; }
-    const vid = document.createElement('video'); vid.muted = true; vid.playsInline = true; vid.srcObject = stream; await vid.play().catch(() => {});
-    const cv = document.createElement('canvas'), g = cv.getContext('2d'), sm = document.createElement('canvas'), sg = sm.getContext('2d', { willReadFrequently: true });
-    sm.width = 64; sm.height = 36; let prev = null, last = 0, busy = false;
-    const loop = setInterval(async () => {
-      if (busy || !vid.videoWidth || !ws || ws.readyState !== 1 || ws.bufferedAmount > 600000) return;
-      sg.drawImage(vid, 0, 0, 64, 36); const d = sg.getImageData(0, 0, 64, 36).data; let diff = 0;
-      if (prev) for (let i = 0; i < d.length; i += 4) diff += Math.abs(d[i] - prev[i]) + Math.abs(d[i + 1] - prev[i + 1]) + Math.abs(d[i + 2] - prev[i + 2]);
-      const now = Date.now(); if (prev && diff < 600 && now - last < 4000) return;
-      prev = d; last = now; busy = true;
-      try {
-        const [maxW] = SHARE_Q[$('#shareQ').value] || SHARE_Q.mid, sc = Math.min(1, maxW / vid.videoWidth); cv.width = Math.round(vid.videoWidth * sc); cv.height = Math.round(vid.videoHeight * sc); g.drawImage(vid, 0, 0, cv.width, cv.height);
-        const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', (SHARE_Q[$('#shareQ').value] || SHARE_Q.mid)[1]));
-        if (blob && blob.size < 880000 && ws && ws.readyState === 1) { ws.send(await blob.arrayBuffer()); if (P) P.screenFrame(blob); }
-      } finally { busy = false; }
-    }, 330);
-    stream.getVideoTracks()[0].addEventListener('ended', stopShare);
-    sharing = { stream, loop }; $('#btnShare').classList.add('on'); $('#btnShare').textContent = 'Stop sharing'; if (deck && deck.sync) deck.sync();
-    toast('Sharing. Add or take a Screen item so viewers see it.');
+    let stream; try { stream = await navigator.mediaDevices.getDisplayMedia({ video: { width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 10, max: 15 }, cursor: 'always' }, audio: true }); } catch (e) { return; }
+    dropSource(id, false);
+    const box = studio.querySelector(`[data-s="${id}"]`), vid = box.querySelector('video'), sl = { stream, vid, crop: null, audio: null };
+    vid.onloadedmetadata = () => { box.querySelector('[data-k="wrap"]').style.aspectRatio = vid.videoWidth + ' / ' + vid.videoHeight; };
+    vid.srcObject = stream; vid.muted = true; vid.play().catch(() => {});
+    slots[id] = sl; readFrames(sl);
+    stream.getVideoTracks()[0].addEventListener('ended', () => { if (slots[id] === sl) dropSource(id, true); });
+    if (stream.getAudioTracks().length) attachAudio(id, sl);
+    if (id === pgm) { sst.prev = null; sendNow = true; }
+    renderStudio();
   }
-  function stopShare() {
-    if (!sharing) return; clearInterval(sharing.loop); sharing.stream.getTracks().forEach((t) => t.stop()); sharing = null;
-    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'scr', on: false })); if (P) P.screenFrame(null);
-    $('#btnShare').classList.remove('on'); $('#btnShare').textContent = 'Share screen'; if (deck && deck.sync) deck.sync();
+
+  function dropSource(id, clearViewers) {
+    const sl = slots[id]; if (!sl) return;
+    sl.stream.getTracks().forEach((t) => t.stop()); if (sl.audio) sl.audio.ctx.close().catch(() => {});
+    if (sl.rd) sl.rd.cancel().catch(() => {}); if (sl.frame) { sl.frame.close(); sl.frame = null; }
+    sl.vid.srcObject = null; slots[id] = null; studio.querySelector(`[data-s="${id}"] [data-k="wrap"]`).style.aspectRatio = '';
+    if (cropping === id) cropping = null;
+    if (id === pgm && clearViewers) clearViewerScreen();
+    renderStudio();
   }
-  $('#btnShare').addEventListener('click', toggleShare);
+
+  async function attachAudio(id, sl) {
+    try {
+      const ctx = new AudioContext({ sampleRate: 24000 });
+      await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' })));
+      const src = ctx.createMediaStreamSource(new MediaStream(sl.stream.getAudioTracks()));
+      const node = new AudioWorkletNode(ctx, 'lb-cap', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit' });
+      const sink = ctx.createGain(); sink.gain.value = 0; src.connect(node); node.connect(sink); sink.connect(ctx.destination);
+      node.port.onmessage = (e) => sendAudio(id, e.data, ctx.sampleRate);
+      sl.audio = { ctx };
+    } catch (e) { sl.audio = null; }
+    renderStudio();
+  }
+
+  function sendAudio(id, f32, rate) {
+    if (id !== pgm || !screenOnAir() || S.smute || S.amute || !wsOpen() || ws.bufferedAmount > 400000) return;
+    let d = f32;
+    if (rate !== 24000) { const n = Math.floor(f32.length * 24000 / rate); d = new Float32Array(n); for (let i = 0; i < n; i++) { const p = i * rate / 24000, a = Math.floor(p), b = Math.min(f32.length - 1, a + 1), t = p - a; d[i] = f32[a] * (1 - t) + f32[b] * t; } }
+    const out = new Uint8Array(1 + d.length * 2), dv = new DataView(out.buffer); out[0] = 0xA1;
+    for (let i = 0; i < d.length; i++) dv.setInt16(1 + i * 2, Math.max(-1, Math.min(1, d[i])) * 32767, true);
+    ws.send(out.buffer);
+  }
+
+  function takeStudio() {
+    const next = pgm === 'A' ? 'B' : 'A'; if (!slots[next]) return toast('Pick a source for the preview slot first.', 'bad');
+    const fx = studio.querySelector('[data-k="fx"]').value, ms = clamp(+studio.querySelector('[data-k="ms"]').value || 0, 0, 3000);
+    pgm = next; sst.prev = null; sendNow = true; frozen = false;
+    if (screenOnAir() && wsOpen() && fx === 'fade' && ms > 0) ws.send(JSON.stringify({ t: 'sfx', ms }));
+    renderStudio();
+  }
+
+  async function encode(sharp, Q) {
+    for (const type of sharp ? ['image/webp', 'image/jpeg'] : ['image/jpeg']) {
+      let q = sharp ? Q : Math.max(0.45, Q - 0.25);
+      for (let i = 0; i < 3; i++) {
+        const b = await new Promise((res) => cv.toBlob(res, type, q));
+        if (!b || b.type !== type) break;
+        if (b.size < FRAME_MAX) return b;
+        q = Math.max(0.4, q - 0.15);
+      }
+    }
+    return null;
+  }
+  async function sendFrame(sl, r, mode) {
+    const [W, Q] = SHARE_Q[studio.querySelector('[data-k="q"]').value] || SHARE_Q.k2;
+    const sc = Math.min(1, (mode === 'sharp' ? W : Math.round(Math.min(1280, W * 0.7) * sst.adapt)) / r.w);
+    cv.width = Math.max(16, Math.round(r.w * sc)); cv.height = Math.max(16, Math.round(r.h * sc));
+    cg.drawImage(srcOf(sl), r.x, r.y, r.w, r.h, 0, 0, cv.width, cv.height);
+    const blob = await encode(mode === 'sharp', Q);
+    if (blob && wsOpen()) { ws.send(await blob.arrayBuffer()); if (P) P.screenFrame(blob); sst.sent.push([Date.now(), blob.size]); sst.last = [cv.width, cv.height, blob.size, blob.type.slice(6)]; }
+  }
+
+  async function studioTick() {
+    const air = screenOnAir();
+    if (air !== airWas) { airWas = air; if (air) { sendNow = true; sst.prev = null; } else clearViewerScreen(); }
+    updateStats();
+    const sl = slots[pgm];
+    if (!air || !sl || frozen || sst.busy || !wsOpen() || !dimsOf(sl)[0]) return;
+    if (ws.bufferedAmount > 300000) { sst.adapt = Math.max(0.5, sst.adapt - 0.1); sst.minInt = Math.min(500, sst.minInt + 50); sst.ok = 0; return; }
+    if (ws.bufferedAmount < 30000 && ++sst.ok > 25) { sst.ok = 0; sst.adapt = Math.min(1, sst.adapt + 0.05); sst.minInt = Math.max(125, sst.minInt - 25); }
+    const now = Date.now(), r = cropRect(sl);
+    smg.drawImage(srcOf(sl), r.x, r.y, r.w, r.h, 0, 0, 64, 36);
+    const d = smg.getImageData(0, 0, 64, 36).data; let diff = 0;
+    if (sst.prev) for (let i = 0; i < d.length; i += 4) diff += Math.abs(d[i] - sst.prev[i]) + Math.abs(d[i + 1] - sst.prev[i + 1]) + Math.abs(d[i + 2] - sst.prev[i + 2]);
+    const moving = !!sst.prev && diff > 800; sst.prev = d;
+    let mode = '';
+    if (sendNow) mode = 'sharp';
+    else if (moving) { if (now - sst.lastSend >= sst.minInt) { mode = 'motion'; sst.sharpAt = now + 450; } }
+    else if (sst.sharpAt && now >= sst.sharpAt) mode = 'sharp';
+    else if (now - sst.lastSend > 4000) mode = 'sharp';
+    if (!mode) return;
+    sendNow = false; if (mode === 'sharp') sst.sharpAt = 0;
+    sst.busy = true; sst.lastSend = now;
+    try { await sendFrame(sl, r, mode); } finally { sst.busy = false; }
+  }
+
+  /* ---------- audio mixer: every level in one place ---------- */
+  function buildMixer() {
+    const rows = [['Music', 'm', 'mvol', 'mmute'], ['Video', 'v', 'vvol', 'vmute'], ['Screen sound', 's', 'svol', 'smute']];
+    const el = h(`<div class="deck mix">${rows.map(([n, k]) => `<div class="row"><span class="lbl">${n}</span><button class="tog" data-k="${k}mute" type="button">Mute</button>
+        <input type="range" class="grow" data-k="${k}vol" min="0" max="1" step="0.01" aria-label="${n} volume"><span class="mono muted" data-k="${k}pct" style="min-width:40px;text-align:right"></span></div>`).join('')}
+      <div class="row"><span class="lbl">Music under video</span><input type="range" class="grow" data-k="duck" min="0" max="1" step="0.01" aria-label="Music level while a video plays"><span class="mono muted" data-k="duckpct" style="min-width:40px;text-align:right"></span></div>
+      <div class="row"><button class="key danger" data-k="all" type="button">Mute all</button><span class="muted" style="font-size:12.5px">Music keeps playing under a video at the "Music under video" level.</span></div></div>`);
+    const q = (k) => el.querySelector(`[data-k="${k}"]`);
+    const send = { m: throttle((v) => act('mvol', { v }), 80), v: throttle((v) => act('vvol', { v }), 80), s: throttle((v) => act('svol', { v }), 80) }, duck = throttle((v) => act('mduck', { v }), 80);
+    el.addEventListener('input', (e) => { const k = e.target.dataset.k; if (k === 'duck') duck(+e.target.value); else if (send[k && k[0]] && k.endsWith('vol')) send[k[0]](+e.target.value); });
+    el.addEventListener('click', (e) => {
+      const k = e.target.closest('[data-k]')?.dataset.k;
+      if (k === 'mmute') act('mmute', { v: !S.music.muted }); else if (k === 'vmute') act('vmute', { v: !S.vMuted }); else if (k === 'smute') act('smute', { v: !S.smute });
+      else if (k === 'all') act('amute', { v: !S.amute });
+    });
+    return { el, sync() {
+      const set = (k, v) => { if (document.activeElement !== q(k)) q(k).value = v; };
+      set('mvol', S.music.vol); set('vvol', S.vVol); set('svol', S.svol === undefined ? 1 : S.svol); set('duck', S.mduck === undefined ? 0.25 : S.mduck);
+      q('mpct').textContent = Math.round(S.music.vol * 100) + '%'; q('vpct').textContent = Math.round(S.vVol * 100) + '%'; q('spct').textContent = Math.round((S.svol === undefined ? 1 : S.svol) * 100) + '%';
+      q('duckpct').textContent = Math.round((S.mduck === undefined ? 0.25 : S.mduck) * 100) + '%';
+      q('mmute').classList.toggle('on', !!S.music.muted); q('vmute').classList.toggle('on', !!S.vMuted); q('smute').classList.toggle('on', !!S.smute);
+      q('all').classList.toggle('on', !!S.amute); q('all').textContent = S.amute ? 'All muted. Click to unmute' : 'Mute all';
+    } };
+  }
 
   function deckWeb(it) {
     const el = h(`<div class="deck"><div class="row"><button class="key" data-k="reload" type="button">${ic('reload')}Reload page</button><button class="tog" data-k="vis" type="button">Visible</button>
@@ -444,7 +619,7 @@
     if (!S) return;
     $('#clock').textContent = fmtClock(srvNow());
     if (S.rehearsal) $('#simNow').textContent = S.sim.on ? 'Sim time ' + fmtClock(schedNow()) : '';
-    if (deck && deck.tick) deck.tick(); if (musicUI) musicUI.sync();
+    if (deck && deck.tick) deck.tick(); if (musicUI) musicUI.sync(); if (mixerUI) mixerUI.sync();
     const n = $('#nextUp')._n; const eta = $('[data-k="eta"]', $('#nextUp'));
     if (n && eta && n.start != null) { const s = Math.max(0, Math.round((n.start - schedNow()) / 1000)); eta.textContent = s >= 3600 ? `${Math.floor(s / 3600)}h ${pad(Math.floor((s % 3600) / 60))}m` : `${Math.floor(s / 60)}m ${pad(s % 60)}s`; }
   }, 250);
@@ -518,6 +693,8 @@
     if (!P) {
       P = new LBPlayer($('#pv'), { audio: false, now: srvNow, onFail: (id, msg) => toast(`Preview failed: ${msg}`, 'bad') });
       musicUI = buildMusic(); $('#music').append(musicUI.el);
+      studio = buildStudio(); $('#studio').append(studio); renderStudio(); sst.loop = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),100)'], { type: 'application/javascript' }))); sst.loop.onmessage = studioTick;
+      mixerUI = buildMixer(); $('#mixer').append(mixerUI.el);
       deck = { sync() {}, tick() {} };
     }
     connect();

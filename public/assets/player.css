@@ -17,6 +17,20 @@
   background: linear-gradient(112deg, #08172e 0%, #0f2848 38%, #123a63 74%, #12546f 100%); }
 .lb-bg::after, .lb-ov[data-s="waiting"]::after { content: ''; position: absolute; width: 90cqmin; height: 90cqmin; right: -58cqmin; top: -50cqmin;
   border-radius: 50%; background: #ffffff0a; border: 7cqmin solid #ffffff08; pointer-events: none; }
+/* Slow, looping motion on the default screen: transform-only, so it stays smooth on phones. */
+@keyframes lb-drift { 0%, 100% { transform: translate3d(-8cqmin, 2cqmin, 0) scale(1); } 50% { transform: translate3d(14cqmin, -8cqmin, 0) scale(1.18); } }
+@keyframes lb-ring { 0%, 100% { transform: translate3d(0, 0, 0) scale(1); } 50% { transform: translate3d(-6cqmin, 7cqmin, 0) scale(1.08); } }
+.lb-bg::before, .lb-ov[data-s="waiting"]::before { content: ''; position: absolute; width: 130cqmin; height: 130cqmin; left: -35cqmin; bottom: -70cqmin; border-radius: 50%;
+  background: conic-gradient(from 0deg, #28c3cf44, #28c3cf00 22%, #e6b85c2e 40%, #28c3cf00 58%, #3a7bd53a 78%, #28c3cf44);
+  -webkit-mask-image: radial-gradient(circle, #000 0%, #0000 68%); mask-image: radial-gradient(circle, #000 0%, #0000 68%);
+  pointer-events: none; will-change: transform, rotate; animation: lb-drift 16s ease-in-out infinite, lb-spin 48s linear infinite; }
+@keyframes lb-spin { to { rotate: 360deg; } }
+@keyframes lb-shine { 0% { background-position: 150% 0; } 100% { background-position: -50% 0; } }
+@keyframes lb-breathe { 0%, 100% { transform: translate3d(0, 0, 0); } 50% { transform: translate3d(0, -.6cqmin, 0); } }
+.lb-bg .lb-head, .lb-ov[data-s="waiting"] .lb-head { animation: lb-breathe 9s ease-in-out infinite; }
+.lb-head em { background: linear-gradient(100deg, #e6b85c 35%, #fff1c9 50%, #e6b85c 65%) 150% 0 / 250% 100% no-repeat; -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; animation: lb-shine 7s ease-in-out infinite; }
+.lb-bg::after, .lb-ov[data-s="waiting"]::after { will-change: transform; animation: lb-ring 20s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .lb-bg::before, .lb-bg::after, .lb-ov[data-s="waiting"]::before, .lb-ov[data-s="waiting"]::after, .lb-bg .lb-head, .lb-ov[data-s="waiting"] .lb-head, .lb-head em { animation: none; } }
 .lb-brand { --h: min(14cqmin, 17cqh); position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; justify-content: center; align-items: flex-start;
   padding: 6cqmin; text-align: left; color: #fff; font-family: 'Segoe UI', 'Open Sans', system-ui, sans-serif; }
 .lb-co { position: absolute; top: 5cqmin; left: 6cqmin; display: flex; align-items: center; gap: .8em; font-weight: 700; letter-spacing: .08em; font-size: max(12px, calc(var(--h) * .22)); }

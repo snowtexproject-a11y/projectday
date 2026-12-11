@@ -366,7 +366,7 @@
           track(`${fs.length} image${fs.length > 1 ? 's' : ''}`, async (hd) => { const out = []; for (let i = 0; i < fs.length; i++) out.push(await convertImage(fs[i], hd, i, fs.length)); d.pages = out; if (!q('#f-name').value) q('#f-name').value = fs[0].name.replace(/\.\w+$/, ''); }).then(renderSrc);
         };
       } else if (t === 'screen') {
-        src.innerHTML = '<p class="hint" style="margin:0">Live screen share. Nothing to upload. Use the Share screen button in the top bar to pick a browser tab or window, then take this item live. Viewers see about 3 frames per second.</p>';
+        src.innerHTML = '<p class="hint" style="margin:0">Live screen share. Nothing to upload. Use the Screen studio in the Program column: pick a source for slot A (program) and slot B (preview), then take this item live. Press TAKE in the studio to switch viewers between the slots.</p>';
       } else if (t === 'video') {
         src.innerHTML = `<div class="field"><label for="f-file">Video file (MP4 H.264 recommended)</label><input id="f-file" type="file" accept="video/*">
           <label class="chk"><input type="checkbox" id="f-comp"> Compress to about 720p first (runs in real time, keep this tab visible)</label>

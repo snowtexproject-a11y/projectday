@@ -46,15 +46,15 @@
       try { const s = this.ctx.createMediaElementSource(a); g = this.ctx.createGain(); g.gain.value = 0; s.connect(g); g.connect(this.ctx.destination); } catch (e) { g = null; }
       this.cur = { a, g, born: performance.now(), xf: m.xf || 1.5 };
     }
-    update(m, duck, silent) {
+    update(m, duck, silent, dl = 0) {
       const p = this.p;
       const key = p.audio && m.url ? m.kind + '|' + m.url + '|' + m.n : '';
       if (key !== this.key) { this.key = key; this.swap(m); }
       const on = !!(p.audio && !silent && m.url && m.playing);
-      if (m.kind === 'youtube') return this.ytSync(m, on, duck);
+      if (m.kind === 'youtube') return this.ytSync(m, on, duck, dl);
       const ch = this.cur; if (!ch) return;
       const a = ch.a; a.loop = !!m.loop;
-      const base = (m.muted || duck) ? 0 : clamp(m.vol, 0, 1) * (m.gain || 1);
+      const base = m.muted ? 0 : clamp(m.vol, 0, 1) * (m.gain || 1) * (duck ? dl : 1);
       if (!on) {
         this.setVol(ch, 0, 0.08);
         if (!a.paused && !ch.pt) ch.pt = setTimeout(() => { ch.pt = 0; a.pause(); }, 320);
@@ -68,14 +68,42 @@
       const fresh = performance.now() - ch.born < ch.xf * 1000 + 300;
       this.setVol(ch, base, fresh ? ch.xf / 3 : duck ? 0.25 : 0.12);
     }
-    ytSync(m, on, duck) {
+    ytSync(m, on, duck, dl = 0) {
       const y = this.yt; if (!y || !y.ready) return;
-      const vol = Math.round(clamp(m.vol, 0, 1) * 100), mute = m.muted || duck, cmd = (on ? 'p' : 's') + vol + (mute ? 'm' : 'u');
+      const vol = Math.round(clamp(m.vol, 0, 1) * (duck ? dl : 1) * 100), mute = m.muted || (duck && dl <= 0), cmd = (on ? 'p' : 's') + vol + (mute ? 'm' : 'u');
       if (cmd === y.last) return; y.last = cmd;
       const post = (func, args = []) => { try { y.f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args }), '*'); } catch (e) { /* not ready */ } };
       post(on ? 'playVideo' : 'pauseVideo'); post('setVolume', [vol]); post(mute ? 'mute' : 'unMute');
     }
     stop() { this.key = ''; this.swap({ xf: 0.3 }); }
+  }
+
+  /* ---------------- screen sound: 24 kHz mono PCM chunks from the admin ---------------- */
+  const SA_RATE = 24000;
+  class ScreenAudio {
+    constructor(p) { this.p = p; this.ctx = null; this.g = null; this.t = 0; }
+    ensure() {
+      if (this.ctx) return true;
+      try { const C = window.AudioContext || window.webkitAudioContext; this.ctx = new C(); this.g = this.ctx.createGain(); this.g.gain.value = 0; this.g.connect(this.ctx.destination); } catch (e) { return false; }
+      return true;
+    }
+    unlock() { if (this.ensure()) this.ctx.resume().catch(() => {}); }
+    gate() {
+      const p = this.p, st = p.st, it = p.cur && p.cur.item;
+      return !!(p.audio && st && st.screen === 'show' && it && it.type === 'screen' && st.visible !== false && !st.smute && !st.amute);
+    }
+    setGain() { if (this.g) this.g.gain.setTargetAtTime(this.gate() ? clamp(this.p.st.svol === undefined ? 1 : this.p.st.svol, 0, 1) : 0, this.ctx.currentTime, 0.05); }
+    push(buf) {
+      if (!this.p.audio || !this.ensure()) return;
+      const c = this.ctx; if (c.state === 'suspended') c.resume().catch(() => {});
+      if (!this.gate()) { this.t = 0; return; }
+      const n = (buf.byteLength - 1) >> 1; if (n <= 0) return;
+      const i16 = new Int16Array(buf.slice(1, 1 + n * 2)), ab = c.createBuffer(1, n, SA_RATE), f = ab.getChannelData(0);
+      for (let i = 0; i < n; i++) f[i] = i16[i] / 32768;
+      const s = c.createBufferSource(); s.buffer = ab; s.connect(this.g);
+      const now = c.currentTime; if (this.t < now + 0.03 || this.t > now + 1.2) this.t = now + 0.25;
+      s.start(this.t); this.t += ab.duration;
+    }
   }
 
   /* ---------------- the player ---------------- */
@@ -90,13 +118,13 @@
       this.ov.innerHTML = '<div class="lb-brand">' + BRAND + '</div>';
       root.append(this.layers, this.ov);
       this.cur = null; this.key = null; this.st = null; this.next = null;
-      this.pre = new Map(); this.failed = new Set(); this.music = new Music(this);
+      this.pre = new Map(); this.failed = new Set(); this.music = new Music(this); this.sa = new ScreenAudio(this); this.fxMs = 0;
       this.timer = setInterval(() => this.update(), 400);
       this.ro = new ResizeObserver(() => this.cur && this.cur.layout && this.cur.layout());
       this.ro.observe(root);
     }
 
-    setAudio(on) { this.audio = !!on; if (on) this.music.unlock(); this.update(); }
+    setAudio(on) { this.audio = !!on; if (on) { this.music.unlock(); this.sa.unlock(); } this.update(); }
 
     apply(st, item, next) {
       if (!st) return;
@@ -186,6 +214,9 @@
       return L;
     }
 
+    screenAudio(buf) { this.sa.push(buf); }
+    screenFx(ms) { this.fxMs = clamp(+ms || 0, 0, 3000); }
+
     screenFrame(blob) { this.frameBlob = blob || null; if (this.cur && this.cur.setFrame) this.cur.setFrame(this.frameBlob); }
 
     buildScreen(item, key) {
@@ -201,13 +232,22 @@
         Object.assign(box.style, { width: bw + 'px', height: bh + 'px', left: (r.width - bw) / 2 + 'px', top: (r.height - bh) / 2 + 'px' });
         L.rect = { w: bw, h: bh }; this.xf(box, st);
       };
+      L.seq = 0; L.applied = 0;
       L.setFrame = (blob) => {
-        if (!blob) { wait.style.display = 'flex'; box.style.visibility = 'hidden'; return; }
-        const u = URL.createObjectURL(blob), old = L.url, im = new Image();
+        if (!blob) { L.applied = ++L.seq; wait.style.display = 'flex'; box.style.visibility = 'hidden'; return; }
+        const u = URL.createObjectURL(blob), old = L.url, im = new Image(), n = ++L.seq;
         im.onload = () => {
-          if (L.dead) { URL.revokeObjectURL(u); return; }
-          img.src = u; L.url = u; if (old) URL.revokeObjectURL(old);
+          if (L.dead || n < L.applied) { URL.revokeObjectURL(u); return; }
+          L.applied = n;
+          const fx = this.fxMs; this.fxMs = 0;
+          let ghost = null;
+          if (fx > 0 && old && L.nat) { ghost = box.cloneNode(true); ghost.style.transition = 'none'; root.insertBefore(ghost, wait); }
+          img.src = u; L.url = u;
           L.nat = { w: im.naturalWidth, h: im.naturalHeight }; wait.style.display = 'none'; box.style.visibility = ''; L.layout();
+          if (ghost) {
+            requestAnimationFrame(() => requestAnimationFrame(() => { ghost.style.transition = `opacity ${fx}ms linear`; ghost.style.opacity = 0; }));
+            setTimeout(() => { ghost.remove(); if (old) URL.revokeObjectURL(old); }, fx + 120);
+          } else if (old) URL.revokeObjectURL(old);
         };
         im.onerror = () => URL.revokeObjectURL(u);
         im.src = u;
@@ -255,7 +295,7 @@
         L.layout();
         const blank = st.screen === 'blank';
         const target = st.vPlaying ? st.vPos + ((this.now() - st.vAt) / 1000) * st.vRate : st.vPos;
-        v.volume = clamp(st.vVol, 0, 1); v.muted = !this.audio || st.vMuted || blank;
+        v.volume = clamp(st.vVol, 0, 1); v.muted = !this.audio || st.vMuted || st.amute || blank;
         const d = v.duration, ended = isFinite(d) && target >= d;
         if (!st.vPlaying || blank || ended) {
           if (!v.paused) v.pause();
@@ -278,8 +318,9 @@
       // no item or failed item: branded screen, never blank or a browser error
       const ov = screen === 'show' ? (item && !this.cur.broken ? 'show' : 'waiting') : screen;
       this.ov.dataset.s = ov;
-      const duck = !!(screen === 'show' && item && item.type === 'video' && st.vPlaying && !st.vMuted && st.vVol > 0);
-      if (st.music) this.music.update(st.music, duck, screen === 'blank');
+      const duck = !!(screen === 'show' && item && item.type === 'video' && st.vPlaying && !st.vMuted && !st.amute && st.vVol > 0);
+      if (st.music) this.music.update(st.amute ? { ...st.music, muted: true } : st.music, duck, screen === 'blank', clamp(st.mduck === undefined ? 0 : st.mduck, 0, 1));
+      this.sa.setGain();
     }
 
     preload(item) {

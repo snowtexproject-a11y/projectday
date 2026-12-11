@@ -18,6 +18,7 @@ const defState = () => ({
   itemId: null, itemAt: 0, page: 0, pageAt: 0, autoOn: true, zoom: 1, panX: 0, panY: 0, fit: 'fit', visible: true,
   reloadN: 0, reloadAt: 0,
   vPlaying: false, vPos: 0, vAt: 0, vRate: 1, vVol: 1, vMuted: false, vWas: false, mWas: false,
+  svol: 1, smute: false, mduck: 0.25, amute: false,
   music: { url: '', kind: '', name: '', gain: 1, playing: false, vol: 0.7, muted: false, loop: true, pos: 0, at: 0, n: 0, xf: 1.5 },
   sim: { on: false, base: 0, real: 0, speed: 1 },
 });
@@ -125,8 +126,10 @@ export class Room {
   async webSocketMessage(ws, raw) {
     if (typeof raw !== 'string') {
       // Screen-share frame (JPEG) from the admin: remember the latest one and fan it out to viewers.
-      if (raw && raw.byteLength > 0 && raw.byteLength <= 900000 && this.ctx.getTags(ws)[0] === 'admin') {
-        this.frame = raw;
+      if (raw && raw.byteLength > 0 && raw.byteLength <= 1000000 && this.ctx.getTags(ws)[0] === 'admin') {
+        const audio = new Uint8Array(raw, 0, 1)[0] === 0xA1;
+        if (audio && raw.byteLength > 60000) return;
+        if (!audio) this.frame = raw;
         for (const w of this.ctx.getWebSockets('viewer')) try { w.send(raw); } catch {}
       }
       return;
@@ -137,6 +140,7 @@ export class Room {
     if (m.t === 'ping') return this.send(ws, { t: 'pong', c: m.c, s: now });
     if (m.t === 'sync') { if (this.tick(now)) this.broadcastState(); return role === 'admin' ? this.sendFull(ws) : this.send(ws, this.viewerMsg()); }
     if (role !== 'admin') { if (m.t === 'fail') this.onFail(m, now); return; }
+    if (m.t === 'sfx') { const o = JSON.stringify({ t: 'sfx', ms: num(m.ms, 0, 3000, 0) }); for (const w of this.ctx.getWebSockets('viewer')) try { w.send(o); } catch {} return; }
     if (m.t === 'scr') { this.frame = null; const o = JSON.stringify({ t: 'soff' }); for (const w of this.ctx.getWebSockets('viewer')) try { w.send(o); } catch {} return; }
 
     if (this.tick(now)) this.broadcastState();
@@ -313,6 +317,10 @@ export class Room {
       case 'vrate': s.vPos = this.vcur(now); s.vAt = now; s.vRate = num(m.r, 0.25, 4, 1); this.L('Video speed ' + s.vRate + '×'); return true;
       case 'vvol': s.vVol = num(m.v, 0, 1, 1); return true;
       case 'vmute': s.vMuted = !!m.v; this.L('Video ' + (s.vMuted ? 'muted' : 'unmuted')); return true;
+      case 'svol': s.svol = num(m.v, 0, 1, 1); return true;
+      case 'smute': s.smute = !!m.v; this.L('Screen sound ' + (s.smute ? 'muted' : 'unmuted')); return true;
+      case 'mduck': s.mduck = num(m.v, 0, 1, 0.25); return true;
+      case 'amute': s.amute = !!m.v; this.L(s.amute ? 'ALL AUDIO MUTED' : 'All audio unmuted'); return true;
       case 'mplay': mu.pos = this.mcur(now); mu.at = now; mu.playing = !!mu.url; this.L('Music play'); return true;
       case 'mpause': this.mfreeze(now); this.L('Music pause'); return true;
       case 'mvol': mu.vol = num(m.v, 0, 1, 0.7); return true;
