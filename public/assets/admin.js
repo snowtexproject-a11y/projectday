@@ -306,7 +306,7 @@
   };
 
   function buildStudio() {
-    const slot = (id) => `<div class="slot" data-s="${id}"><div class="shead"><b>${id}</b><span class="stag" data-k="tag"></span><span class="grow"></span><span class="muted" data-k="aud"></span></div>
+    const slot = (id) => `<div class="slot" data-s="${id}"><div class="shead"><b>${id}</b><span class="stag" data-k="tag"></span><span class="grow"></span><span class="muted" data-k="aud"></span><button class="key sm primary" data-k="takeit" type="button">Take this</button></div>
       <div class="vwrap" data-k="wrap"><video muted playsinline></video><div class="cropbox" data-k="box" hidden></div><div class="empty" data-k="empty">No source</div></div>
       <div class="row"><button class="key sm" data-k="pick" type="button">Pick source</button><select data-k="item" aria-label="Playlist item for this slot"></select><button class="key sm" data-k="crop" type="button">Crop</button><button class="key sm" data-k="uncrop" type="button">Reset crop</button><button class="key sm danger" data-k="stop" type="button">Stop</button></div></div>`;
     const el = h(`<div class="deck stu"><div class="slots">${slot('A')}${slot('B')}</div>
@@ -322,6 +322,7 @@
       else if (k === 'crop') { cropping = cropping === id ? null : id; renderStudio(); }
       else if (k === 'uncrop') { if (slots[id]) { slots[id].crop = null; if (id === pgm) { sst.prev = null; sendNow = true; } } cropping = null; renderStudio(); }
       else if (k === 'take') takeStudio();
+      else if (k === 'takeit') takeStudio(id);
       else if (k === 'freeze') { frozen = !frozen; if (!frozen) sendNow = true; renderStudio(); }
     });
     el.addEventListener('change', (e) => {
@@ -355,6 +356,7 @@
       if (ib._h !== want && document.activeElement !== ib) { ib._h = want; ib.innerHTML = want; } ib.value = si ? si.id : '';
       if (sel[id] && !si) sel[id] = null;
       q('empty').hidden = !!sl; q('stop').disabled = !sl && !si; if (si) { q('empty').hidden = false; thumbFor(si, q('empty')); q('empty').style.cssText = 'background-size:contain;background-repeat:no-repeat;background-position:center'; } else if (!sl) { q('empty').textContent = 'No source'; q('empty').style.backgroundImage = ''; }
+      q('takeit').disabled = !sl && !si;
       q('crop').disabled = !sl; q('uncrop').disabled = !sl || !sl.crop;
       q('crop').classList.toggle('on', cropping === id); q('wrap').classList.toggle('cropping', cropping === id);
       q('pick').textContent = sl ? 'Change source' : 'Pick source';
@@ -419,15 +421,15 @@
     ws.send(out.buffer);
   }
 
-  function takeStudio() {
-    const next = pgm === 'A' ? 'B' : 'A'; if (!slots[next] && !sel[next]) return toast('Pick a source or item for the preview slot first.', 'bad');
+  function takeStudio(target) {
+    const next = target || (pgm === 'A' ? 'B' : 'A'); if (!slots[next] && !sel[next]) return toast('Pick a source or item for the preview slot first.', 'bad');
     const scr = order.map((i) => items.get(i)).find((it) => it && it.type === 'screen');
     if (!sel[next] && !scr) return toast('Add a Screen item to the playlist first.', 'bad');
     const fx = studio.querySelector('[data-k="fx"]').value, ms = clamp(+studio.querySelector('[data-k="ms"]').value || 0, 0, 3000);
-    const wasScr = screenOnAir();
+    const wasScr = screenOnAir(), same = next === pgm;
     pgm = next; sst.prev = null; sendNow = true; frozen = false;
     if (S && S.live) { if (sel[next]) { act('item', { id: sel[next] }); renderStudio(); return; } if (!wasScr) act('item', { id: scr.id }); }
-    if (wasScr && wsOpen() && fx === 'fade' && ms > 0) ws.send(JSON.stringify({ t: 'sfx', ms }));
+    if (wasScr && !same && wsOpen() && fx === 'fade' && ms > 0) ws.send(JSON.stringify({ t: 'sfx', ms }));
     renderStudio();
   }
 
