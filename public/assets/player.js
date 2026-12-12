@@ -217,12 +217,41 @@
     screenAudio(buf) { this.sa.push(buf); }
     screenFx(ms) { this.fxMs = clamp(+ms || 0, 0, 3000); }
 
-    screenFrame(blob) { this.frameBlob = blob || null; if (this.cur && this.cur.setFrame) this.cur.setFrame(this.frameBlob); }
+    screenFrame(blob) { this.frameBlob = blob || null; if (!blob) this.screenVideoOff(); if (this.cur && this.cur.setFrame) this.cur.setFrame(this.frameBlob); }
+
+    /* Screen share as real video: the admin's encoder settings arrive first, then keyframe/delta chunks. */
+    screenVideoCfg(c) { this.vcfg = c; this.vneedKey = true; this.vn = 0; this.vstart(); }
+    vstart() {
+      try { if (this.vdec && this.vdec.state !== 'closed') this.vdec.close(); } catch (e) { /* already closed */ }
+      this.vdec = null; const c = this.vcfg; if (!c || !window.VideoDecoder) return;
+      const cfg = { codec: c.codec, codedWidth: c.w, codedHeight: c.h, optimizeForLatency: true };
+      VideoDecoder.isConfigSupported(cfg).then((r) => {
+        if (!r.supported) { if (this.cur) this.fail(this.cur.item.id, 'vsup', 'this browser cannot decode ' + c.codec); return; }
+        if (this.vcfg !== c) return;
+        const d = new VideoDecoder({ output: (f) => this.videoOut(f), error: () => { this.vneedKey = true; if (this.vdec === d) this.vdec = null; } });
+        d.configure(cfg); this.vdec = d;
+      }).catch(() => {});
+    }
+    screenVideo(buf) {
+      const d = this.vdec; if (!d || d.state !== 'configured') return;
+      const u = new Uint8Array(buf), key = u[1] === 1;
+      if (this.vneedKey && !key) return;
+      if (d.decodeQueueSize > 8 && !key) { this.vneedKey = true; return; } // too far behind: wait for the next keyframe
+      this.vneedKey = false;
+      try { d.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: this.vn++ * 33333, data: u.subarray(2) })); } catch (e) { this.vneedKey = true; }
+    }
+    videoOut(f) { if (this.vframe) this.vframe.close(); this.vframe = f; if (this.cur && this.cur.setVideo) this.cur.setVideo(f); }
+    screenVideoOff() {
+      this.vcfg = null; try { if (this.vdec && this.vdec.state !== 'closed') this.vdec.close(); } catch (e) { /* already closed */ }
+      this.vdec = null; if (this.vframe) { this.vframe.close(); this.vframe = null; }
+      if (this.cur && this.cur.setVideo) this.cur.setVideo(null);
+    }
 
     buildScreen(item, key) {
-      const root = el('div', 'lb-layer'), box = el('div', 'lb-box'), img = el('img', 'lb-img'), wait = el('div', 'lb-wait');
+      const root = el('div', 'lb-layer'), box = el('div', 'lb-box'), img = el('img', 'lb-img'), vc = el('canvas', 'lb-img'), wait = el('div', 'lb-wait'), vg = vc.getContext('2d');
+      vc.style.display = 'none';
       wait.textContent = 'Waiting for the screen share\u2026'; wait.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#9aa4b2;font:600 18px system-ui,sans-serif;letter-spacing:.04em';
-      img.draggable = false; box.append(img); root.append(box, wait);
+      img.draggable = false; box.append(img, vc); root.append(box, wait);
       const L = { key, item, el: root, nat: null, rect: null, url: '' };
       L.layout = () => {
         const st = this.st; if (!st || !L.nat) return;
@@ -242,7 +271,7 @@
           const fx = this.fxMs; this.fxMs = 0;
           let ghost = null;
           if (fx > 0 && old && L.nat) { ghost = box.cloneNode(true); ghost.style.transition = 'none'; root.insertBefore(ghost, wait); }
-          img.src = u; L.url = u;
+          vc.style.display = 'none'; img.style.display = ''; img.src = u; L.url = u;
           L.nat = { w: im.naturalWidth, h: im.naturalHeight }; wait.style.display = 'none'; box.style.visibility = ''; L.layout();
           if (ghost) {
             requestAnimationFrame(() => requestAnimationFrame(() => { ghost.style.transition = `opacity ${fx}ms linear`; ghost.style.opacity = 0; }));
@@ -252,10 +281,17 @@
         im.onerror = () => URL.revokeObjectURL(u);
         im.src = u;
       };
+      L.setVideo = (f) => {
+        if (!f) { wait.style.display = 'flex'; box.style.visibility = 'hidden'; return; }
+        try { if (vc.width !== f.displayWidth || vc.height !== f.displayHeight) { vc.width = f.displayWidth; vc.height = f.displayHeight; } vg.drawImage(f, 0, 0); } catch (e) { return; }
+        img.style.display = 'none'; vc.style.display = '';
+        if (wait.style.display !== 'none' || !L.nat || L.nat.w !== vc.width || L.nat.h !== vc.height) { L.nat = { w: vc.width, h: vc.height }; wait.style.display = 'none'; box.style.visibility = ''; L.layout(); }
+      };
       L.update = () => L.layout();
       L.dispose = () => { L.dead = true; if (L.url) URL.revokeObjectURL(L.url); };
       box.style.visibility = 'hidden';
       if (this.frameBlob) L.setFrame(this.frameBlob);
+      if (this.vframe) L.setVideo(this.vframe);
       return L;
     }
 

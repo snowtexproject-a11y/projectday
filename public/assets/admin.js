@@ -75,7 +75,7 @@
   function setConn(ok) { $('#conn').className = 'dot ' + (ok ? 'ok' : 'bad'); $('#connTxt').textContent = ok ? 'connected' : 'offline'; }
   function connect() {
     clearTimeout(rt);
-    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?role=admin&token=${encodeURIComponent(tok)}`);
+    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?role=admin`, ['lb', tok]);
     ws.onopen = () => { tries = 0; samples = []; setConn(true); for (let i = 0; i < 5; i++) setTimeout(ping, i * 150); clearInterval(pingT); pingT = setInterval(ping, 20000); };
     ws.onmessage = (e) => { try { onMsg(JSON.parse(e.data)); } catch (err) { console.error(err); } };
     ws.onclose = async () => {
@@ -425,7 +425,7 @@
 
   async function pickSource(id) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) return toast('This browser cannot share the screen.', 'bad');
-    let stream; try { stream = await navigator.mediaDevices.getDisplayMedia({ video: { width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 15, max: 20 }, cursor: 'always' }, audio: true }); } catch (e) { return; }
+    let stream; try { stream = await navigator.mediaDevices.getDisplayMedia({ video: { width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 30, max: 30 }, cursor: 'always' }, audio: true }); } catch (e) { return; }
     dropSource(id, false); sel[id] = null;
     const box = studio.querySelector(`[data-s="${id}"]`), vid = box.querySelector('video'), sl = { stream, vid, crop: null, audio: null };
     vid.onloadedmetadata = () => renderStudio();
@@ -528,6 +528,45 @@
     renderStudio();
   }
 
+  /* Video mode: H.264, VP9 or VP8 through WebCodecs, up to 2560x1440 at 30 fps. Browsers without it keep the still-frame path. */
+  const VIDEO_BR = { low: 3e6, mid: 5e6, high: 7e6, k2: 10e6 }; // bits per second for each quality
+  const venc = { e: null, w: 0, h: 0, br: 0, n: 0, keyAt: 0, keyNext: true }; let vcodec = null;
+  (async () => {
+    if (!window.VideoEncoder || !window.VideoDecoder || !window.EncodedVideoChunk) return;
+    for (const c of ['avc1.640032', 'vp09.00.50.08', 'vp8']) {
+      try {
+        const e = await VideoEncoder.isConfigSupported({ codec: c, width: 2560, height: 1440, bitrate: 1e7, framerate: 30, latencyMode: 'realtime', avc: { format: 'annexb' } });
+        const d = await VideoDecoder.isConfigSupported({ codec: c, codedWidth: 2560, codedHeight: 1440 });
+        if (e.supported && d.supported) { vcodec = c; return; }
+      } catch (e) { /* try the next codec */ }
+    }
+  })();
+  function onVideoChunk(c) {
+    const b = new Uint8Array(2 + c.byteLength); b[0] = 0xB1; b[1] = c.type === 'key' ? 1 : 0; c.copyTo(b.subarray(2));
+    if (b.byteLength > FRAME_MAX || !wsOpen()) { venc.keyNext = true; return; } // a lost chunk breaks the picture until the next keyframe
+    ws.send(b.buffer); if (P) P.screenVideo(b.buffer);
+    sst.sent.push([Date.now(), b.byteLength]); sst.last = [venc.w, venc.h, b.byteLength, vcodec.startsWith('avc') ? 'h264' : vcodec.startsWith('vp09') ? 'vp9' : 'vp8'];
+  }
+  async function sendVideo(sl, r) {
+    if (ws.bufferedAmount > 500000 || (venc.e && venc.e.encodeQueueSize > 3)) return; // viewers or the encoder are behind: skip this picture
+    const W = (SHARE_Q[cfg[pgm].q] || SHARE_Q.k2)[0], br = VIDEO_BR[cfg[pgm].q] || VIDEO_BR.k2, ra = RATIOS[cfg[pgm].ratio] || 0;
+    const sc = Math.min(1, W / r.w), dw = Math.max(16, Math.round(r.w * sc)), dh = Math.max(16, Math.round(r.h * sc)); let cw = dw, ch = dh, ox = 0, oy = 0;
+    if (ra) { if (dw / dh > ra) { ch = Math.round(dw / ra); oy = Math.round((ch - dh) / 2); } else { cw = Math.round(dh * ra); ox = Math.round((cw - dw) / 2); } }
+    cw &= ~1; ch &= ~1; // codecs need even sizes
+    cv.width = cw; cv.height = ch; if (ra) { cg.fillStyle = '#000'; cg.fillRect(0, 0, cw, ch); }
+    cg.drawImage(srcOf(sl), r.x, r.y, r.w, r.h, ox, oy, dw, dh);
+    if (!venc.e || venc.e.state === 'closed' || venc.w !== cw || venc.h !== ch || venc.br !== br) {
+      if (venc.e && venc.e.state === 'configured') await venc.e.flush().catch(() => {});
+      if (!venc.e || venc.e.state === 'closed') venc.e = new VideoEncoder({ output: onVideoChunk, error: () => { venc.e = null; } });
+      venc.e.configure({ codec: vcodec, width: cw, height: ch, bitrate: br, framerate: 30, latencyMode: 'realtime', avc: { format: 'annexb' } });
+      venc.w = cw; venc.h = ch; venc.br = br; venc.keyNext = true;
+      const c = { t: 'vcfg', codec: vcodec, w: cw, h: ch }; ws.send(JSON.stringify(c)); if (P) P.screenVideoCfg(c);
+    }
+    const now = Date.now(), key = venc.keyNext || now - venc.keyAt > 2000;
+    if (key) { venc.keyNext = false; venc.keyAt = now; }
+    const f = new VideoFrame(cv, { timestamp: venc.n++ * 33333 }); venc.e.encode(f, { keyFrame: key }); f.close();
+  }
+
   async function encode(sharp, Q) {
     for (const type of sharp ? ['image/webp', 'image/jpeg'] : ['image/jpeg']) {
       let q = sharp ? Q : Math.max(0.45, Q - 0.25);
@@ -557,6 +596,11 @@
     updateStats();
     const sl = slots[pgm];
     if (!air || !sl || frozen || sst.busy || !wsOpen() || !dimsOf(sl)[0]) return;
+    if (vcodec) { // video mode
+      if (sendNow) { sendNow = false; venc.keyNext = true; venc.w = 0; } // a new source or going on air: send the settings and a keyframe again
+      sst.busy = true; try { await sendVideo(sl, cropRect(sl)); } finally { sst.busy = false; }
+      return;
+    }
     if (ws.bufferedAmount > 300000) { sst.adapt = Math.max(0.5, sst.adapt - 0.1); sst.minInt = Math.min(500, sst.minInt + 50); sst.ok = 0; return; }
     if (ws.bufferedAmount < 30000 && ++sst.ok > 25) { sst.ok = 0; sst.adapt = Math.min(1, sst.adapt + 0.05); sst.minInt = Math.max(83, sst.minInt - 25); }
     const now = Date.now(), r = cropRect(sl);
@@ -838,7 +882,7 @@
     if (!P) {
       P = new LBPlayer($('#pv'), { audio: false, now: srvNow, onFail: (id, msg) => toast(`Preview failed: ${msg}`, 'bad') });
       musicUI = buildMusic(); $('#music').append(musicUI.el);
-      studio = buildStudio(); $('#studio').append(studio); renderStudio(); sst.loop = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),50)'], { type: 'application/javascript' }))); sst.loop.onmessage = studioTick;
+      studio = buildStudio(); $('#studio').append(studio); renderStudio(); sst.loop = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),33)'], { type: 'application/javascript' }))); sst.loop.onmessage = studioTick;
       mixerUI = buildMixer(); $('#mixer').append(mixerUI.el);
       deck = { sync() {}, tick() {} };
     }

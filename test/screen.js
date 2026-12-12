@@ -3,12 +3,12 @@
 const B = process.env.BASE || 'localhost:8787', N = +process.env.VIEWERS || 100, SECS = +process.env.SECONDS || 15, FRAME = 60000;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let fails = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
-const open = (u) => new Promise((res, rej) => { const w = new WebSocket(u); w.binaryType = 'arraybuffer'; w.log = []; w.bins = []; w.fulls = []; w.onmessage = (e) => { if (typeof e.data === 'string') { const m = JSON.parse(e.data); w.log.push(m.t); if (m.t === 'full') w.fulls.push(m); } else { w.log.push('bin'); w.bins.push([Date.now(), e.data]); } }; w.onopen = () => res(w); w.onerror = rej; });
+const open = (u, p) => new Promise((res, rej) => { const w = new WebSocket(u, p); w.binaryType = 'arraybuffer'; w.log = []; w.bins = []; w.fulls = []; w.onmessage = (e) => { if (typeof e.data === 'string') { const m = JSON.parse(e.data); w.log.push(m.t); if (m.t === 'full') w.fulls.push(m); } else { w.log.push('bin'); w.bins.push([Date.now(), e.data]); } }; w.onopen = () => res(w); w.onerror = rej; });
 const frame = (n) => { const b = new Uint8Array(n); new DataView(b.buffer).setFloat64(0, Date.now()); return b.buffer; };
 (async () => {
   const { token } = await (await fetch(`http://${B}/api/login`, { method: 'POST', body: JSON.stringify({ password: process.env.ADMIN_PASSWORD }) })).json();
   if (!token) { console.log('Login failed. Set ADMIN_PASSWORD.'); process.exit(2); }
-  const a = await open(`ws://${B}/ws?role=admin&token=${token}`), v1 = await open(`ws://${B}/ws`);
+  const a = await open(`ws://${B}/ws?role=admin`, ['lb', token]), v1 = await open(`ws://${B}/ws`);
   await wait(300); a.send(frame(5000)); await wait(300);
   const v2 = await open(`ws://${B}/ws`); await wait(300);
   ok(v1.log.includes('bin'), 'viewer receives a frame from the admin');

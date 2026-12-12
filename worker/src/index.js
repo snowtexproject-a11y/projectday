@@ -32,21 +32,31 @@ async function safeEqual(a, b) {
   for (let i = 0; i < A.length; i++) d |= A[i] ^ B[i];
   return d === 0;
 }
-const isAdmin = (req, env, url) => verifyToken(env, (req.headers.get('authorization') || '').replace(/^Bearer /i, '') || url.searchParams.get('token'));
+// WebSocket browsers cannot set headers, so the admin socket sends the subprotocols ["lb", <token>]; the token never goes in the URL.
+const wsToken = (req) => (req.headers.get('sec-websocket-protocol') || '').split(',').map((s) => s.trim()).find((s) => s && s !== 'lb');
+const isAdmin = (req, env) => verifyToken(env, (req.headers.get('authorization') || '').replace(/^Bearer /i, '') || wsToken(req));
 const room = (env) => env.ROOM.get(env.ROOM.idFromName('main'));
 const roomCall = (env, path) => room(env).fetch('https://room' + path).then((r) => r.json());
 
 function privateHost(h) {
   h = h.toLowerCase();
-  return h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal') || /^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h) || h.includes(':') || h === '[::1]';
+  return h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal') || /^(127\.|10\.|192\.168\.|169\.254\.|0\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h) || h.includes(':') || h === '[::1]';
 }
 
 async function embedCheck(raw, origin) {
   let u; try { u = new URL(raw); } catch { return { ok: false, reason: 'Not a valid URL' }; }
   if (!/^https?:$/.test(u.protocol) || privateHost(u.hostname)) return { ok: false, reason: 'URL not allowed' };
   try {
-    const r = await fetch(u, { redirect: 'follow', headers: { 'user-agent': 'Mozilla/5.0 (EmbedCheck)' }, signal: AbortSignal.timeout(8000) });
-    r.body && r.body.cancel();
+    let r;
+    for (let hop = 0; ; hop++) {
+      r = await fetch(u, { redirect: 'manual', headers: { 'user-agent': 'Mozilla/5.0 (EmbedCheck)' }, signal: AbortSignal.timeout(8000) });
+      r.body && r.body.cancel();
+      const loc = r.status >= 300 && r.status < 400 && r.headers.get('location');
+      if (!loc) break;
+      if (hop >= 5) return { ok: false, reason: 'Too many redirects' };
+      try { u = new URL(loc, u); } catch { return { ok: false, reason: 'Bad redirect' }; }
+      if (!/^https?:$/.test(u.protocol) || privateHost(u.hostname)) return { ok: false, reason: 'Redirects to a URL that is not allowed' };
+    }
     const xfo = (r.headers.get('x-frame-options') || '').toLowerCase();
     const fa = /frame-ancestors\s+([^;]+)/i.exec(r.headers.get('content-security-policy') || '');
     let blocked = false, why = '';
@@ -65,7 +75,7 @@ export default {
 
     if (p === '/ws') {
       if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected WebSocket', { status: 426 });
-      const admin = url.searchParams.get('role') === 'admin', who = admin ? await isAdmin(req, env, url) : null;
+      const admin = url.searchParams.get('role') === 'admin', who = admin ? await isAdmin(req, env) : null;
       if (admin && !who) return new Response('Unauthorized', { status: 401 });
       const r = new Request(req); r.headers.set('x-role', admin ? who : 'viewer');
       return room(env).fetch(r);
@@ -96,7 +106,7 @@ export default {
     }
 
     if (p.startsWith('/api/')) {
-      const who = await isAdmin(req, env, url);
+      const who = await isAdmin(req, env);
       if (!who) return json({ error: 'Unauthorized' }, 401);
       if (p === '/api/me') return json({ ok: true, role: who });
       if (who !== 'admin') return json({ error: 'View-only account.' }, 403);

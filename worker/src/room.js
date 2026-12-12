@@ -49,7 +49,7 @@ function cleanItem(x) {
 export class Room {
   constructor(ctx, env) {
     this.ctx = ctx; this.env = env;
-    this.items = new Map(); this.order = []; this.log = []; this.flags = {};
+    this.items = new Map(); this.order = []; this.log = []; this.flags = {}; this.gop = []; this.vcfg = null;
     this.settings = { accessCode: '' }; this.state = defState(); this.dirty = false; this.lastP = 0;
     ctx.blockConcurrencyWhile(async () => {
       const kv = await ctx.storage.get(['state', 'order', 'log', 'settings']);
@@ -79,10 +79,10 @@ export class Room {
       this.ctx.acceptWebSocket(server, xr === 'monitor' ? ['admin', 'mon'] : [role]);
       const now = Date.now();
       if (this.tick(now)) { this.broadcastState(); }
-      if (role === 'admin') this.sendFull(server); else { this.send(server, this.viewerMsg()); if (this.frame) try { server.send(this.frame); } catch {} }
+      if (role === 'admin') this.sendFull(server); else { this.send(server, this.viewerMsg()); if (this.frame) try { server.send(this.frame); } catch {} if (this.vcfg) try { server.send(this.vcfg); for (const c of this.gop) server.send(c); } catch {} }
       this.hbAdmins();
       await this.schedule();
-      return new Response(null, { status: 101, webSocket: client });
+      return new Response(null, { status: 101, webSocket: client, headers: req.headers.get('sec-websocket-protocol') ? { 'sec-websocket-protocol': 'lb' } : {} });
     }
     return new Response('Not found', { status: 404 });
   }
@@ -127,9 +127,12 @@ export class Room {
     if (typeof raw !== 'string') {
       // Screen-share frame (JPEG) from the admin: remember the latest one and fan it out to viewers.
       if (raw && raw.byteLength > 0 && raw.byteLength <= 1000000 && this.ctx.getTags(ws)[0] === 'admin' && !this.ctx.getTags(ws).includes('mon')) {
-        const audio = new Uint8Array(raw, 0, 1)[0] === 0xA1;
+        const b0 = new Uint8Array(raw, 0, 1)[0], audio = b0 === 0xA1, video = b0 === 0xB1;
         if (audio && raw.byteLength > 60000) return;
-        if (!audio) this.frame = raw;
+        if (video) { // [0xB1, 1 = keyframe, encoded bytes]: remember the last keyframe and what followed it, so a late joiner can start decoding at once
+          if (raw.byteLength < 3) return;
+          if (new Uint8Array(raw, 1, 1)[0] === 1) this.gop = [raw]; else if (this.gop.length && this.gop.length < 300) this.gop.push(raw);
+        } else if (!audio) this.frame = raw;
         for (const w of this.ctx.getWebSockets('viewer')) try { w.send(raw); } catch {}
       }
       return;
@@ -143,7 +146,13 @@ export class Room {
     if (this.ctx.getTags(ws).includes('mon')) return; // view-only account: can watch, cannot act
     if (m.t === 'sfx') { const o = JSON.stringify({ t: 'sfx', ms: num(m.ms, 0, 3000, 0) }); for (const w of this.ctx.getWebSockets('viewer')) try { w.send(o); } catch {} return; }
     if (m.t === 'logclear') { this.log = []; this.ctx.storage.put('log', this.log); this.toAdmins({ t: 'logclear' }); this.L('Log cleared'); return; }
-    if (m.t === 'scr') { this.frame = null; const o = JSON.stringify({ t: 'soff' }); for (const w of this.ctx.getWebSockets('viewer')) try { w.send(o); } catch {} return; }
+    if (m.t === 'vcfg') { // the admin's encoder settings; viewers need them to set up their decoder
+      const w = num(m.w, 0, 8192, 0), h = num(m.h, 0, 8192, 0), codec = str(m.codec, 40);
+      if (w < 16 || h < 16 || !/^[\w.]+$/.test(codec)) return;
+      this.vcfg = JSON.stringify({ t: 'vcfg', codec, w, h }); this.gop = [];
+      for (const v of this.ctx.getWebSockets('viewer')) try { v.send(this.vcfg); } catch {} return;
+    }
+    if (m.t === 'scr') { this.frame = null; this.vcfg = null; this.gop = []; const o = JSON.stringify({ t: 'soff' }); for (const w of this.ctx.getWebSockets('viewer')) try { w.send(o); } catch {} return; }
 
     if (this.tick(now)) this.broadcastState();
     if (m.t === 'act') {
